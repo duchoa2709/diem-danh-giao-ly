@@ -472,19 +472,6 @@ export default function AdminPortal() {
             </button>
           </form>
 
-          <div className="mt-5 space-y-1 rounded-xl bg-slate-50 p-3 text-xs text-slate-500">
-            <div>
-              Admin (toàn quyền):{" "}
-              <span className="font-mono font-bold text-slate-800">admin</span> /{" "}
-              <span className="font-mono font-bold text-slate-800">admin123</span>
-            </div>
-            <div>
-              Giáo lý viên (chỉ điểm danh &amp; nhập điểm):{" "}
-              <span className="font-mono font-bold text-slate-800">glv1</span> /{" "}
-              <span className="font-mono font-bold text-slate-800">123456</span>
-            </div>
-          </div>
-
           <div className="mt-5 text-center">
             <Link
               href="/"

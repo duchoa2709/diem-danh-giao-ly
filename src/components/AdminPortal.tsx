@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
+  Bell,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -130,12 +131,74 @@ export default function AdminPortal() {
   const [scoreNote, setScoreNote] = useState<string>("");
   const [scoreList, setScoreList] = useState<LessonScore[]>([]);
 
-  // Feedback state
+  // Feedback popup (tự tắt sau 3s hoặc bấm X tắt liền) + lịch sử thông báo để đọc lại
   const [feedback, setFeedback] = useState<{
     type: "success" | "warning" | "error";
     text: string;
   } | null>(null);
+  const [notificationHistory, setNotificationHistory] = useState<
+    Array<{
+      id: string;
+      type: "success" | "warning" | "error";
+      text: string;
+      at: string;
+    }>
+  >([]);
+  const [unreadNotifications, setUnreadNotifications] = useState(0);
+  const [showNotifDropdown, setShowNotifDropdown] = useState(false);
+  const notifDropdownRef = useRef<HTMLDivElement | null>(null);
+  const feedbackTimerRef = useRef<number | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  const pushNotificationHistory = (
+    type: "success" | "warning" | "error",
+    text: string
+  ) => {
+    const nowTime = new Intl.DateTimeFormat("vi-VN", {
+      timeZone: "Asia/Ho_Chi_Minh",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    }).format(new Date());
+    setNotificationHistory((prev) =>
+      [
+        {
+          id: `NF-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          type,
+          text,
+          at: nowTime,
+        },
+        ...prev,
+      ].slice(0, 20)
+    );
+    setUnreadNotifications((c) => Math.min(99, c + 1));
+  };
+
+  const dismissFeedback = () => {
+    if (feedbackTimerRef.current) {
+      window.clearTimeout(feedbackTimerRef.current);
+      feedbackTimerRef.current = null;
+    }
+    setFeedback(null);
+  };
+
+  useEffect(() => {
+    if (!feedback) return;
+    pushNotificationHistory(feedback.type, feedback.text);
+    if (feedbackTimerRef.current) {
+      window.clearTimeout(feedbackTimerRef.current);
+    }
+    feedbackTimerRef.current = window.setTimeout(() => {
+      setFeedback(null);
+      feedbackTimerRef.current = null;
+    }, 3000);
+    return () => {
+      if (feedbackTimerRef.current) {
+        window.clearTimeout(feedbackTimerRef.current);
+      }
+    };
+  }, [feedback]);
 
   const restoreSavedMode = (role: "admin" | "glv"): Exclude<AdminMode, null> | null => {
     if (typeof window === "undefined") return null;
@@ -226,9 +289,9 @@ export default function AdminPortal() {
     }
   };
 
-  // Đóng dropdown menu khi click ra ngoài hoặc bấm ESC
+  // Đóng dropdown menu & dropdown thông báo khi click ra ngoài hoặc bấm ESC
   useEffect(() => {
-    if (!showModeDropdown) return;
+    if (!showModeDropdown && !showNotifDropdown) return;
     const handleClickOutside = (e: MouseEvent) => {
       if (
         dropdownRef.current &&
@@ -236,9 +299,18 @@ export default function AdminPortal() {
       ) {
         setShowModeDropdown(false);
       }
+      if (
+        notifDropdownRef.current &&
+        !notifDropdownRef.current.contains(e.target as Node)
+      ) {
+        setShowNotifDropdown(false);
+      }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setShowModeDropdown(false);
+      if (e.key === "Escape") {
+        setShowModeDropdown(false);
+        setShowNotifDropdown(false);
+      }
     };
     document.addEventListener("mousedown", handleClickOutside);
     document.addEventListener("keydown", handleKeyDown);
@@ -246,7 +318,7 @@ export default function AdminPortal() {
       document.removeEventListener("mousedown", handleClickOutside);
       document.removeEventListener("keydown", handleKeyDown);
     };
-  }, [showModeDropdown]);
+  }, [showModeDropdown, showNotifDropdown]);
 
   const loadAttendance = async () => {
     const [attRes, stRes] = await Promise.all([
@@ -440,6 +512,7 @@ export default function AdminPortal() {
     subtitle: string
   ) => {
     setLeftToast({ type, title, subtitle });
+    pushNotificationHistory(type, `${title} — ${subtitle}`);
     if (leftToastTimerRef.current) {
       window.clearTimeout(leftToastTimerRef.current);
     }
@@ -808,6 +881,80 @@ export default function AdminPortal() {
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+            {/* Nút đọc lại thông báo trên thanh menu */}
+            <div ref={notifDropdownRef} className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowNotifDropdown((v) => !v);
+                  setShowModeDropdown(false);
+                  setUnreadNotifications(0);
+                }}
+                aria-label="Đọc lại thông báo"
+                title="Đọc lại thông báo"
+                className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 transition hover:bg-slate-100 active:scale-95"
+              >
+                <Bell className="h-4 w-4" />
+                {unreadNotifications > 0 && (
+                  <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-extrabold text-white ring-2 ring-white">
+                    {unreadNotifications > 9 ? "9+" : unreadNotifications}
+                  </span>
+                )}
+              </button>
+
+              {showNotifDropdown && (
+                <div className="absolute right-0 mt-2 w-72 origin-top-right overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl ring-1 ring-slate-900/5 sm:w-80">
+                  <div className="flex items-center justify-between border-b border-slate-100 px-3.5 py-2.5">
+                    <span className="text-xs font-extrabold text-slate-800">
+                      Thông báo gần đây ({notificationHistory.length})
+                    </span>
+                    {notificationHistory.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setNotificationHistory([])}
+                        className="text-[11px] font-semibold text-red-500 hover:underline"
+                      >
+                        Xóa hết
+                      </button>
+                    )}
+                  </div>
+
+                  {notificationHistory.length === 0 ? (
+                    <div className="px-4 py-6 text-center text-xs text-slate-400">
+                      Chưa có thông báo nào trong phiên này.
+                    </div>
+                  ) : (
+                    <div className="max-h-72 divide-y divide-slate-100 overflow-y-auto">
+                      {notificationHistory.map((item) => (
+                        <div
+                          key={item.id}
+                          className="flex items-start gap-2.5 px-3.5 py-2.5 text-left"
+                        >
+                          <span
+                            className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${
+                              item.type === "success"
+                                ? "bg-emerald-500"
+                                : item.type === "warning"
+                                ? "bg-amber-500"
+                                : "bg-red-500"
+                            }`}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-semibold leading-snug text-slate-800">
+                              {item.text}
+                            </div>
+                            <div className="mt-0.5 text-[10px] text-slate-400">
+                              {item.at}
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
             {/* Menu cột đổ xuống chọn chức năng, cố định theo thanh header khi cuộn */}
             <div ref={dropdownRef} className="relative">
               <button
@@ -1040,18 +1187,29 @@ export default function AdminPortal() {
       )}
 
       <main className="mx-auto max-w-4xl space-y-4 px-3 py-4 sm:space-y-6 sm:px-4 sm:py-6">
-        {/* Thông báo kết quả */}
+        {/* Popup thông báo nổi (có nút X tắt liền hoặc tự tắt sau 3 giây) */}
         {feedback && (
-          <div
-            className={`rounded-2xl border p-4 text-sm font-semibold ${
-              feedback.type === "success"
-                ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-                : feedback.type === "warning"
-                ? "border-amber-200 bg-amber-50 text-amber-800"
-                : "border-red-200 bg-red-50 text-red-700"
-            }`}
-          >
-            {feedback.text}
+          <div className="fixed left-1/2 top-16 z-50 !m-0 w-[calc(100%-1.5rem)] max-w-md -translate-x-1/2 sm:top-20">
+            <div
+              className={`flex items-start justify-between gap-3 rounded-2xl border px-4 py-3 text-sm font-semibold shadow-2xl backdrop-blur ${
+                feedback.type === "success"
+                  ? "border-emerald-200 bg-emerald-50/95 text-emerald-900"
+                  : feedback.type === "warning"
+                  ? "border-amber-200 bg-amber-50/95 text-amber-900"
+                  : "border-red-200 bg-red-50/95 text-red-800"
+              }`}
+            >
+              <span className="leading-snug">{feedback.text}</span>
+              <button
+                type="button"
+                onClick={dismissFeedback}
+                aria-label="Đóng thông báo"
+                title="Đóng"
+                className="shrink-0 rounded-lg p-1 opacity-70 transition hover:bg-black/5 hover:opacity-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
           </div>
         )}
 
@@ -1494,10 +1652,10 @@ export default function AdminPortal() {
           </div>
         )}
 
-        {/* HỘP THOẠI NHỎ GÓC TRÁI MÀN HÌNH: THÔNG BÁO TÊN THIẾU NHI ĐÃ ĐIỂM DANH */}
+        {/* HỘP THOẠI NHỎ GÓC TRÁI MÀN HÌNH: THÔNG BÁO TÊN THIẾU NHI ĐÃ ĐIỂM DANH (tắt liền hoặc tự tắt sau 3s) */}
         {leftToast && (
           <div
-            className={`fixed bottom-20 left-4 z-40 !m-0 flex max-w-[270px] items-center gap-2.5 rounded-2xl border px-3.5 py-2.5 shadow-xl backdrop-blur sm:bottom-20 sm:left-6 ${
+            className={`fixed bottom-20 left-4 z-40 !m-0 flex max-w-[290px] items-center gap-2.5 rounded-2xl border py-2.5 pl-3 pr-2 shadow-xl backdrop-blur sm:bottom-20 sm:left-6 ${
               leftToast.type === "success"
                 ? "border-emerald-200 bg-white/95 text-slate-900"
                 : leftToast.type === "warning"
@@ -1516,7 +1674,7 @@ export default function AdminPortal() {
             >
               <CheckCircle2 className="h-4 w-4" />
             </div>
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <div className="truncate text-xs font-extrabold">
                 {leftToast.title}
               </div>
@@ -1524,6 +1682,20 @@ export default function AdminPortal() {
                 {leftToast.subtitle}
               </div>
             </div>
+            <button
+              type="button"
+              onClick={() => {
+                if (leftToastTimerRef.current) {
+                  window.clearTimeout(leftToastTimerRef.current);
+                  leftToastTimerRef.current = null;
+                }
+                setLeftToast(null);
+              }}
+              aria-label="Đóng thông báo"
+              className="shrink-0 rounded-lg p-1 opacity-60 hover:bg-black/5 hover:opacity-100"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
           </div>
         )}
 

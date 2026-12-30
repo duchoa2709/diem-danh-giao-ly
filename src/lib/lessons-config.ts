@@ -1,8 +1,9 @@
 import fs from "fs/promises";
 import path from "path";
 import type { LessonItem } from "@/types";
+import { getDataFilePath } from "./data-dir";
 
-const LESSONS_PATH = path.join(process.cwd(), "data", "lessons-config.json");
+const LESSONS_PATH = getDataFilePath("lessons-config.json");
 
 export function getDefaultLessons(): LessonItem[] {
   return [
@@ -24,11 +25,19 @@ export async function readLessons(): Promise<LessonItem[]> {
       return parsed as LessonItem[];
     }
     const defaults = getDefaultLessons();
-    await writeLessons(defaults);
+    try {
+      await writeLessons(defaults);
+    } catch {
+      // ignore
+    }
     return defaults;
   } catch {
     const defaults = getDefaultLessons();
-    await writeLessons(defaults);
+    try {
+      await writeLessons(defaults);
+    } catch {
+      // ignore
+    }
     return defaults;
   }
 }

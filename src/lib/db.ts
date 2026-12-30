@@ -2,6 +2,7 @@ import fs from "fs/promises";
 import path from "path";
 import { google } from "googleapis";
 import { readSiteSettingsSync } from "./site-settings";
+import { getDataFilePath } from "./data-dir";
 import type {
   AdminUser,
   CatechismAttendance,
@@ -12,7 +13,7 @@ import type {
 
 export type StorageMode = "google-apps-script" | "google-sheets-api" | "local-demo";
 
-const LOCAL_DB_PATH = path.join(process.cwd(), "data", "local-db.json");
+const LOCAL_DB_PATH = getDataFilePath("local-db.json");
 
 function getConfiguredAppsScriptUrl(): string {
   const fromEnv = process.env.GOOGLE_APPS_SCRIPT_URL?.trim();
@@ -163,7 +164,11 @@ async function readLocalDb(): Promise<DatabaseSnapshot> {
     return JSON.parse(raw) as DatabaseSnapshot;
   } catch {
     const seed = buildSeedData();
-    await writeLocalDb(seed);
+    try {
+      await writeLocalDb(seed);
+    } catch {
+      // ignore
+    }
     return seed;
   }
 }

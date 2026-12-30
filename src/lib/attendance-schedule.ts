@@ -2,8 +2,9 @@ import fs from "fs/promises";
 import path from "path";
 import type { AttendanceScheduleConfig, HolidayEntry } from "@/types";
 import { getVietnamDateString } from "./db";
+import { getDataFilePath } from "./data-dir";
 
-const SCHEDULE_PATH = path.join(process.cwd(), "data", "attendance-schedule.json");
+const SCHEDULE_PATH = getDataFilePath("attendance-schedule.json");
 
 export const WEEKDAY_LABELS: Record<number, string> = {
   1: "Thứ 2",
@@ -37,7 +38,11 @@ export async function readAttendanceSchedule(): Promise<AttendanceScheduleConfig
     };
   } catch {
     const defaults = getDefaultAttendanceSchedule();
-    await writeAttendanceSchedule(defaults);
+    try {
+      await writeAttendanceSchedule(defaults);
+    } catch {
+      // ignore
+    }
     return defaults;
   }
 }

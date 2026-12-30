@@ -1,8 +1,9 @@
 import fs from "fs/promises";
 import fsSync from "fs";
 import path from "path";
+import { getDataFilePath } from "./data-dir";
 
-const SITE_SETTINGS_PATH = path.join(process.cwd(), "data", "site-settings.json");
+const SITE_SETTINGS_PATH = getDataFilePath("site-settings.json");
 
 export interface PublicSiteSettings {
   siteName: string;
@@ -84,7 +85,11 @@ export async function readSiteSettings(): Promise<SiteSettings> {
           : "",
     };
   } catch {
-    await writeSiteSettings(defaults);
+    try {
+      await writeSiteSettings(defaults);
+    } catch {
+      // ignore read-only fs errors on serverless
+    }
     return defaults;
   }
 }

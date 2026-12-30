@@ -1,8 +1,9 @@
 import fs from "fs/promises";
 import path from "path";
 import { getVietnamDateString, getVietnamTimeString } from "./db";
+import { getDataFilePath } from "./data-dir";
 
-const ANALYTICS_PATH = path.join(process.cwd(), "data", "analytics.json");
+const ANALYTICS_PATH = getDataFilePath("analytics.json");
 
 export type AnalyticsEventType =
   | "parent_visit"
@@ -62,7 +63,11 @@ export async function readAnalytics(): Promise<AnalyticsData> {
     };
   } catch {
     const empty = createEmptyAnalytics();
-    await writeAnalytics(empty);
+    try {
+      await writeAnalytics(empty);
+    } catch {
+      // ignore
+    }
     return empty;
   }
 }

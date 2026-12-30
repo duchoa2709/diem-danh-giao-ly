@@ -18,8 +18,15 @@ interface CheckResult {
   message: string;
 }
 
+interface EnvStatus {
+  hasEnvGoogleSheets: boolean;
+  hasEnvGoogleSheetsApi: boolean;
+  hasEnvGeminiKey: boolean;
+  hasEnvAuthSecret: boolean;
+}
+
 interface IntegrationsSettingsPanelProps {
-  settings: SiteSettings;
+  settings: SiteSettings & { envStatus?: EnvStatus };
   onUpdated: (next: SiteSettings) => void;
   onFeedback: (fb: { type: "success" | "warning" | "error"; text: string }) => void;
 }
@@ -118,8 +125,82 @@ export default function IntegrationsSettingsPanel({
     }
   };
 
+  const envStatus = settings.envStatus;
+  const sheetsConnected =
+    Boolean(envStatus?.hasEnvGoogleSheets) ||
+    Boolean(envStatus?.hasEnvGoogleSheetsApi) ||
+    Boolean(googleAppsScriptUrl.trim());
+  const geminiConnected =
+    Boolean(envStatus?.hasEnvGeminiKey) || Boolean(geminiApiKey.trim());
+  const tiniConfigured = Boolean(tiniStudentBaseUrl.trim());
+
   return (
     <form onSubmit={handleSave} className="space-y-4">
+      {/* Bảng trạng thái kết nối tổng quan */}
+      <div className="grid grid-cols-1 gap-2 rounded-2xl border border-slate-200 bg-slate-50/80 p-3 sm:grid-cols-2">
+        <div className="flex items-center justify-between gap-2 rounded-xl bg-white px-3 py-2 text-xs shadow-sm">
+          <span className="font-bold text-slate-700">Google Trang tính</span>
+          <span
+            className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-bold ${
+              sheetsConnected
+                ? "bg-emerald-100 text-emerald-700"
+                : "bg-amber-100 text-amber-800"
+            }`}
+          >
+            {envStatus?.hasEnvGoogleSheets
+              ? "Đã nhận (Env)"
+              : envStatus?.hasEnvGoogleSheetsApi
+              ? "API (Env)"
+              : googleAppsScriptUrl.trim()
+              ? "Đã nhập trên web"
+              : "Chế độ Demo"}
+          </span>
+        </div>
+
+        <div className="flex items-center justify-between gap-2 rounded-xl bg-white px-3 py-2 text-xs shadow-sm">
+          <span className="font-bold text-slate-700">Gemini AI Key</span>
+          <span
+            className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-bold ${
+              geminiConnected
+                ? "bg-emerald-100 text-emerald-700"
+                : "bg-red-100 text-red-700"
+            }`}
+          >
+            {envStatus?.hasEnvGeminiKey
+              ? "Đã nhận (Env)"
+              : geminiApiKey.trim()
+              ? "Đã nhập trên web"
+              : "Chưa có Key"}
+          </span>
+        </div>
+
+        <div className="flex items-center justify-between gap-2 rounded-xl bg-white px-3 py-2 text-xs shadow-sm">
+          <span className="font-bold text-slate-700">Link kiểm tra đi lễ</span>
+          <span
+            className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-bold ${
+              tiniConfigured
+                ? "bg-emerald-100 text-emerald-700"
+                : "bg-amber-100 text-amber-800"
+            }`}
+          >
+            {tiniConfigured ? "Đã cấu hình" : "Chưa đặt link"}
+          </span>
+        </div>
+
+        <div className="flex items-center justify-between gap-2 rounded-xl bg-white px-3 py-2 text-xs shadow-sm">
+          <span className="font-bold text-slate-700">Bảo mật (AUTH_SECRET)</span>
+          <span
+            className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-bold ${
+              envStatus?.hasEnvAuthSecret
+                ? "bg-emerald-100 text-emerald-700"
+                : "bg-amber-100 text-amber-800"
+            }`}
+          >
+            {envStatus?.hasEnvAuthSecret ? "Đã đặt (Env)" : "Mặc định"}
+          </span>
+        </div>
+      </div>
+
       {/* Link kiểm tra đi lễ (TINI) */}
       <div>
         <label className="mb-1 flex items-center gap-1.5 text-xs font-bold text-slate-700">

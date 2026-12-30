@@ -90,52 +90,71 @@ Chỉ trả về JSON array thuần túy.`;
 
     let res: Response | null = null;
     let lastErrText = "";
+    let lastStatus = 500;
 
     for (const model of candidateModels) {
       const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
         model
       )}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
-      res = await fetch(geminiUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [
-            {
-              parts: [
-                { text: prompt },
-                {
-                  inlineData: {
-                    mimeType,
-                    data: base64Data,
+      // Thử tối đa 2 lần nếu gặp 503 tạm thời, sau đó tự động chuyển sang model dự phòng khác
+      for (let attempt = 0; attempt < 2; attempt++) {
+        res = await fetch(geminiUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [
+              {
+                parts: [
+                  { text: prompt },
+                  {
+                    inlineData: {
+                      mimeType,
+                      data: base64Data,
+                    },
                   },
-                },
-              ],
+                ],
+              },
+            ],
+            generationConfig: {
+              temperature: 0.1,
+              responseMimeType: "application/json",
             },
-          ],
-          generationConfig: {
-            temperature: 0.1,
-            responseMimeType: "application/json",
-          },
-        }),
-      });
+          }),
+        });
 
-      if (res.ok) break;
-      lastErrText = await res.text();
-      // Nếu lỗi 404 (model không còn hỗ trợ) thì thử model tiếp theo
-      if (res.status !== 404) break;
+        if (res.ok) break;
+        lastStatus = res.status;
+        lastErrText = await res.text();
+
+        // Nếu 503 (quá tải tạm thời) ở lần thử 1 -> chờ 1.2s rồi thử lại
+        if (res.status === 503 && attempt === 0) {
+          await new Promise((r) => setTimeout(r, 1200));
+          continue;
+        }
+        break;
+      }
+
+      if (res?.ok) break;
+
+      // Tự động chuyển sang model dự phòng khi gặp 404, 429 hoặc 503
+      if (lastStatus === 404 || lastStatus === 429 || lastStatus === 503) {
+        continue;
+      }
+      break;
     }
 
     if (!res || !res.ok) {
-      return NextResponse.json(
-        {
-          error: `Gemini API trả về lỗi (${res?.status ?? 500}). Vui lòng kiểm tra lại API Key. Chi tiết: ${lastErrText.slice(
-            0,
-            240
-          )}`,
-        },
-        { status: 502 }
-      );
+      const friendlyMsg =
+        lastStatus === 503
+          ? "Máy chủ Gemini AI đang quá tải tạm thời (503). API Key của bạn vẫn hợp lệ — vui lòng bấm Trích xuất tự động lại sau vài giây!"
+          : lastStatus === 429
+          ? "Đã vượt giới hạn lượt gọi miễn phí tạm thời của Gemini (429). Vui lòng chờ 1 phút rồi thử lại."
+          : `Gemini API trả về lỗi (${lastStatus}). Vui lòng kiểm tra lại API Key. Chi tiết: ${lastErrText.slice(
+              0,
+              220
+            )}`;
+      return NextResponse.json({ error: friendlyMsg }, { status: 502 });
     }
 
     const json = await res.json();

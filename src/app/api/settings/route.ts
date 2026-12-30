@@ -15,7 +15,21 @@ export async function GET(request: Request) {
   if (includeSecrets) {
     const session = await getAdminSession();
     if (session?.role === "admin") {
-      return NextResponse.json(settings);
+      return NextResponse.json({
+        ...settings,
+        envStatus: {
+          hasEnvGoogleSheets: Boolean(
+            process.env.GOOGLE_APPS_SCRIPT_URL?.trim()
+          ),
+          hasEnvGoogleSheetsApi: Boolean(
+            process.env.GOOGLE_SHEET_ID?.trim() &&
+              process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL?.trim() &&
+              process.env.GOOGLE_PRIVATE_KEY?.trim()
+          ),
+          hasEnvGeminiKey: Boolean(process.env.GEMINI_API_KEY?.trim()),
+          hasEnvAuthSecret: Boolean(process.env.AUTH_SECRET?.trim()),
+        },
+      });
     }
   }
 

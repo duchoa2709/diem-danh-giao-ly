@@ -1,0 +1,19 @@
+# Dependencies
+node_modules/
+
+# Next.js build output
+.next/
+out/
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+
+# Local runtime data (chứa API Key, Google Sheets URL & dữ liệu học viên)
+data/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.log

@@ -1,0 +1,210 @@
+import { NextResponse } from "next/server";
+import { getAdminSession } from "@/lib/auth";
+import {
+  getDefaultSiteSettings,
+  readSiteSettings,
+  toPublicSiteSettings,
+  writeSiteSettings,
+} from "@/lib/site-settings";
+
+export async function GET(request: Request) {
+  const settings = await readSiteSettings();
+  const { searchParams } = new URL(request.url);
+  const includeSecrets = searchParams.get("includeSecrets") === "1";
+
+  if (includeSecrets) {
+    const session = await getAdminSession();
+    if (session?.role === "admin") {
+      return NextResponse.json(settings);
+    }
+  }
+
+  // Không trả về API Key / Google Apps Script URL cho người dùng công khai
+  return NextResponse.json(toPublicSiteSettings(settings));
+}
+
+export async function PUT(request: Request) {
+  const session = await getAdminSession();
+  if (!session) {
+    return NextResponse.json({ error: "Chưa đăng nhập Admin." }, { status: 401 });
+  }
+  if (session.role !== "admin") {
+    return NextResponse.json(
+      { error: "Giáo lý viên không có quyền thay đổi cài đặt trang web." },
+      { status: 403 }
+    );
+  }
+
+  try {
+    const body = (await request.json()) as {
+      siteName?: string;
+      siteSubtitle?: string;
+      logoUrl?: string;
+      tiniStudentBaseUrl?: string;
+      googleAppsScriptUrl?: string;
+      geminiApiKey?: string;
+      reset?: boolean;
+    };
+
+    if (body.reset) {
+      const current = await readSiteSettings();
+      const defaults = getDefaultSiteSettings();
+      // Chỉ reset tên/logo, giữ nguyên các key API đã nhập
+      const next = {
+        ...defaults,
+        tiniStudentBaseUrl: current.tiniStudentBaseUrl,
+        googleAppsScriptUrl: current.googleAppsScriptUrl,
+        geminiApiKey: current.geminiApiKey,
+      };
+      await writeSiteSettings(next);
+      return NextResponse.json({ ok: true, settings: next });
+    }
+
+    const current = await readSiteSettings();
+    const siteName =
+      typeof body.siteName === "string" && body.siteName.trim()
+        ? body.siteName.trim().slice(0, 100)
+        : current.siteName;
+    const siteSubtitle =
+      typeof body.siteSubtitle === "string"
+        ? body.siteSubtitle.trim().slice(0, 140)
+        : current.siteSubtitle;
+    const logoUrl =
+      typeof body.logoUrl === "string" ? body.logoUrl.trim() : current.logoUrl;
+    const tiniStudentBaseUrl =
+      typeof body.tiniStudentBaseUrl === "string" &&
+      body.tiniStudentBaseUrl.trim()
+        ? body.tiniStudentBaseUrl.trim().replace(/\/+$/, "")
+        : current.tiniStudentBaseUrl;
+    const googleAppsScriptUrl =
+      typeof body.googleAppsScriptUrl === "string"
+        ? body.googleAppsScriptUrl.trim()
+        : current.googleAppsScriptUrl;
+    const geminiApiKey =
+      typeof body.geminiApiKey === "string"
+        ? body.geminiApiKey.trim()
+        : current.geminiApiKey;
+
+    if (logoUrl.length > 2_800_000) {
+      return NextResponse.json(
+        { error: "Ảnh logo quá lớn. Vui lòng chọn ảnh dưới 1.5MB." },
+        { status: 400 }
+      );
+    }
+
+    const updated = {
+      siteName,
+      siteSubtitle,
+      logoUrl,
+      tiniStudentBaseUrl,
+      googleAppsScriptUrl,
+      geminiApiKey,
+    };
+    await writeSiteSettings(updated);
+
+    // Tự động kiểm tra kết nối trực tiếp khi lưu cấu hình Google Sheets / Gemini
+    const checks: {
+      googleSheets?: { ok: boolean; message: string };
+      gemini?: { ok: boolean; message: string };
+    } = {};
+
+    if (typeof body.googleAppsScriptUrl === "string") {
+      if (!googleAppsScriptUrl) {
+        checks.googleSheets = {
+          ok: true,
+          message: "Đã chuyển về chế độ Demo Local (chưa gắn link Google Trang tính).",
+        };
+      } else {
+        try {
+          const testRes = await fetch(googleAppsScriptUrl, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "getAll" }),
+            cache: "no-store",
+          });
+          const text = await testRes.text();
+          if (!testRes.ok) {
+            checks.googleSheets = {
+              ok: false,
+              message: `Google Trang tính trả về lỗi HTTP ${testRes.status}. Kiểm tra lại link triển khai.`,
+            };
+          } else {
+            try {
+              const json = JSON.parse(text) as {
+                ok?: boolean;
+                data?: { students?: unknown[]; admins?: unknown[] };
+                error?: string;
+              };
+              if (json.ok && json.data) {
+                const stCount = Array.isArray(json.data.students)
+                  ? json.data.students.length
+                  : 0;
+                const admCount = Array.isArray(json.data.admins)
+                  ? json.data.admins.length
+                  : 0;
+                checks.googleSheets = {
+                  ok: true,
+                  message: `Kết nối Google Trang tính thành công! (${stCount} thiếu nhi, ${admCount} tài khoản)`,
+                };
+              } else {
+                checks.googleSheets = {
+                  ok: false,
+                  message: `Apps Script báo lỗi: ${
+                    json.error || "Chưa chạy hàm setupSheets() để tạo các sheet."
+                  }`,
+                };
+              }
+            } catch {
+              checks.googleSheets = {
+                ok: false,
+                message:
+                  'Không đọc được JSON từ Google Sheets. Hãy đảm bảo khi Deploy bạn chọn Ai có quyền truy cập: "Bất kỳ ai (Anyone)".',
+              };
+            }
+          }
+        } catch (err) {
+          checks.googleSheets = {
+            ok: false,
+            message: `Không thể kết nối tới link Google Sheets: ${
+              err instanceof Error ? err.message : "Lỗi mạng"
+            }`,
+          };
+        }
+      }
+    }
+
+    if (typeof body.geminiApiKey === "string" && geminiApiKey) {
+      try {
+        const gRes = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(
+            geminiApiKey
+          )}`,
+          { cache: "no-store" }
+        );
+        if (gRes.ok) {
+          checks.gemini = {
+            ok: true,
+            message: "Gemini API Key hợp lệ và sẵn sàng đọc ảnh!",
+          };
+        } else {
+          checks.gemini = {
+            ok: false,
+            message: `Gemini API Key chưa hợp lệ (HTTP ${gRes.status}). Vui lòng kiểm tra lại key.`,
+          };
+        }
+      } catch {
+        checks.gemini = {
+          ok: false,
+          message: "Không thể kiểm tra Gemini API Key do lỗi mạng.",
+        };
+      }
+    }
+
+    return NextResponse.json({ ok: true, settings: updated, checks });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Lỗi lưu cài đặt trang web" },
+      { status: 500 }
+    );
+  }
+}

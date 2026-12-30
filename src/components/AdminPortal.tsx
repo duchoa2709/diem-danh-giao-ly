@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ClipboardCheck,
+  CloudUpload,
   FileSpreadsheet,
   GraduationCap,
   Lock,
@@ -15,8 +16,10 @@ import {
   Settings,
   ShieldCheck,
   Sparkles,
+  Trash2,
   UserCheck,
   Users,
+  X,
 } from "lucide-react";
 import QrScanner from "./QrScanner";
 import StudentDirectoryPanel from "./StudentDirectoryPanel";
@@ -29,7 +32,33 @@ import type {
   LessonItem,
   LessonScore,
   Semester,
+  Student,
 } from "@/types";
+
+interface PendingAttendanceItem {
+  localId: string;
+  maThe: string;
+  hoTen: string;
+  lop: string;
+  trangThai: AttendanceStatus;
+  gio: string;
+}
+
+const PENDING_QUEUE_STORAGE_KEY = "gl_pending_attendance_queue";
+const STUDENTS_CACHE_STORAGE_KEY = "gl_students_cache_v1";
+
+function vibrateScan(kind: "ok" | "warn" | "error") {
+  if (typeof window === "undefined") return;
+  try {
+    if (navigator.vibrate) {
+      navigator.vibrate(
+        kind === "ok" ? 50 : kind === "warn" ? [35, 35, 35] : 120
+      );
+    }
+  } catch {
+    // ignore
+  }
+}
 
 type AdminMode = "attendance" | "score" | "students" | "settings" | null;
 
@@ -67,6 +96,24 @@ export default function AdminPortal() {
   // Attendance mode state (3 trạng thái: Có mặt, Có phép, Không phép)
   const [attendanceStatus, setAttendanceStatus] =
     useState<AttendanceStatus>("Có mặt");
+  const [continuousScan, setContinuousScan] = useState(true);
+  const [pendingAttendanceStudent, setPendingAttendanceStudent] = useState<{
+    maThe: string;
+    hoTen: string;
+    tenThanh: string;
+    lop: string;
+  } | null>(null);
+  const [studentsCache, setStudentsCache] = useState<Student[]>([]);
+  const [todaySyncedCodes, setTodaySyncedCodes] = useState<string[]>([]);
+  const [pendingQueue, setPendingQueue] = useState<PendingAttendanceItem[]>([]);
+  const [showQueueDrawer, setShowQueueDrawer] = useState(false);
+  const [syncingQueue, setSyncingQueue] = useState(false);
+  const [leftToast, setLeftToast] = useState<{
+    type: "success" | "warning" | "error";
+    title: string;
+    subtitle: string;
+  } | null>(null);
+  const leftToastTimerRef = useRef<number | null>(null);
   const [attendanceGate, setAttendanceGate] =
     useState<AttendanceGateStatus | null>(null);
   const [attendanceList, setAttendanceList] = useState<CatechismAttendance[]>([]);
@@ -141,6 +188,22 @@ export default function AdminPortal() {
   useEffect(() => {
     void loadSession();
     if (typeof window !== "undefined") {
+      try {
+        const rawQueue = window.localStorage.getItem(PENDING_QUEUE_STORAGE_KEY);
+        if (rawQueue) {
+          const parsed = JSON.parse(rawQueue);
+          if (Array.isArray(parsed)) setPendingQueue(parsed);
+        }
+        const rawStudents = window.localStorage.getItem(
+          STUDENTS_CACHE_STORAGE_KEY
+        );
+        if (rawStudents) {
+          const parsedSt = JSON.parse(rawStudents);
+          if (Array.isArray(parsedSt)) setStudentsCache(parsedSt);
+        }
+      } catch {
+        // ignore
+      }
       const key = "gl_tracked_admin_visit";
       if (!window.sessionStorage.getItem(key)) {
         window.sessionStorage.setItem(key, "1");
@@ -152,6 +215,16 @@ export default function AdminPortal() {
       }
     }
   }, []);
+
+  const persistPendingQueue = (next: PendingAttendanceItem[]) => {
+    setPendingQueue(next);
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(
+        PENDING_QUEUE_STORAGE_KEY,
+        JSON.stringify(next)
+      );
+    }
+  };
 
   // Đóng dropdown menu khi click ra ngoài hoặc bấm ESC
   useEffect(() => {
@@ -176,13 +249,35 @@ export default function AdminPortal() {
   }, [showModeDropdown]);
 
   const loadAttendance = async () => {
-    const res = await fetch("/api/admin/attendance", { cache: "no-store" });
-    if (res.ok) {
-      const data = await res.json();
-      setAttendanceList(data.records || []);
+    const [attRes, stRes] = await Promise.all([
+      fetch("/api/admin/attendance", { cache: "no-store" }),
+      fetch("/api/admin/students", { cache: "no-store" }),
+    ]);
+    if (attRes.ok) {
+      const data = await attRes.json();
+      const recs = (data.records || []) as CatechismAttendance[];
+      setAttendanceList(recs);
       setTodayCount(data.todayCount || 0);
       setTotalStudents(data.totalStudents || 0);
+      if (data.today) {
+        setTodaySyncedCodes(
+          recs
+            .filter((r) => r.ngay === data.today)
+            .map((r) => r.maThe.trim().toUpperCase())
+        );
+      }
       if (data.gate) setAttendanceGate(data.gate as AttendanceGateStatus);
+    }
+    if (stRes.ok) {
+      const sData = await stRes.json();
+      const list = (sData.students || []) as Student[];
+      setStudentsCache(list);
+      if (typeof window !== "undefined") {
+        window.localStorage.setItem(
+          STUDENTS_CACHE_STORAGE_KEY,
+          JSON.stringify(list)
+        );
+      }
     }
   };
 
@@ -292,30 +387,203 @@ export default function AdminPortal() {
     setFeedback(null);
   };
 
+  const getNowTimeHHmmss = () =>
+    new Intl.DateTimeFormat("vi-VN", {
+      timeZone: "Asia/Ho_Chi_Minh",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    }).format(new Date());
+
+  const findStudentByCode = async (
+    code: string
+  ): Promise<{
+    maThe: string;
+    hoTen: string;
+    tenThanh: string;
+    lop: string;
+  } | null> => {
+    const upper = code.trim().toUpperCase();
+    const cached = studentsCache.find(
+      (s) => s.maThe.trim().toUpperCase() === upper
+    );
+    if (cached) {
+      return {
+        maThe: cached.maThe,
+        hoTen: cached.hoTen,
+        tenThanh: cached.tenThanh || "",
+        lop: cached.lop || "",
+      };
+    }
+    try {
+      const res = await fetch(`/api/student/${encodeURIComponent(code)}`, {
+        cache: "no-store",
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      if (!data.student) return null;
+      return {
+        maThe: data.student.maThe,
+        hoTen: data.student.hoTen,
+        tenThanh: data.student.tenThanh || "",
+        lop: data.student.lop || "",
+      };
+    } catch {
+      return null;
+    }
+  };
+
+  const showScanToast = (
+    type: "success" | "warning" | "error",
+    title: string,
+    subtitle: string
+  ) => {
+    setLeftToast({ type, title, subtitle });
+    if (leftToastTimerRef.current) {
+      window.clearTimeout(leftToastTimerRef.current);
+    }
+    leftToastTimerRef.current = window.setTimeout(() => {
+      setLeftToast(null);
+    }, 3000);
+  };
+
+  const enqueueTempAttendance = (
+    student: { maThe: string; hoTen: string; tenThanh: string; lop: string },
+    status: AttendanceStatus
+  ) => {
+    const upper = student.maThe.trim().toUpperCase();
+    const fullDisplay = `${student.tenThanh ? `${student.tenThanh} ` : ""}${
+      student.hoTen
+    }`;
+    if (todaySyncedCodes.includes(upper)) {
+      vibrateScan("warn");
+      showScanToast("warning", fullDisplay, "Đã điểm danh hôm nay rồi");
+      return;
+    }
+    const existsInQueue = pendingQueue.find(
+      (q) => q.maThe.trim().toUpperCase() === upper
+    );
+    if (existsInQueue) {
+      vibrateScan("warn");
+      showScanToast(
+        "warning",
+        fullDisplay,
+        `Đã lưu tạm (${existsInQueue.trangThai})`
+      );
+      return;
+    }
+
+    const newItem: PendingAttendanceItem = {
+      localId: `TMP-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      maThe: student.maThe,
+      hoTen: fullDisplay,
+      lop: student.lop,
+      trangThai: status,
+      gio: getNowTimeHHmmss(),
+    };
+    const next = [newItem, ...pendingQueue];
+    persistPendingQueue(next);
+    vibrateScan("ok");
+    showScanToast("success", fullDisplay, `Đã điểm danh • ${status}`);
+  };
+
   const handleAttendanceScan = async (code: string) => {
+    if (pendingAttendanceStudent) return;
+
+    // Ưu tiên tra cứu tức thì trong bộ nhớ đệm local (0ms, không chờ mạng!)
+    const upper = code.trim().toUpperCase();
+    const cached = studentsCache.find(
+      (s) => s.maThe.trim().toUpperCase() === upper
+    );
+
+    if (cached) {
+      const student = {
+        maThe: cached.maThe,
+        hoTen: cached.hoTen,
+        tenThanh: cached.tenThanh || "",
+        lop: cached.lop || "",
+      };
+      if (continuousScan) {
+        enqueueTempAttendance(student, attendanceStatus);
+      } else {
+        vibrateScan("ok");
+        setPendingAttendanceStudent(student);
+      }
+      return;
+    }
+
+    // Fallback gọi API nếu bộ nhớ đệm chưa có mã này
     setSubmitting(true);
+    setFeedback(null);
+    try {
+      const student = await findStudentByCode(code);
+      if (!student) {
+        vibrateScan("error");
+        showScanToast("error", `Mã ${code}`, "Không tìm thấy trong lớp");
+        return;
+      }
+
+      if (continuousScan) {
+        enqueueTempAttendance(student, attendanceStatus);
+      } else {
+        vibrateScan("ok");
+        setPendingAttendanceStudent(student);
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleConfirmPopupAttendance = () => {
+    if (!pendingAttendanceStudent) return;
+    const student = pendingAttendanceStudent;
+    setPendingAttendanceStudent(null);
+    enqueueTempAttendance(student, attendanceStatus);
+  };
+
+  const handleRemoveQueuedItem = (localId: string) => {
+    persistPendingQueue(pendingQueue.filter((q) => q.localId !== localId));
+  };
+
+  const handleSyncAllPending = async () => {
+    if (pendingQueue.length === 0 || syncingQueue) return;
+    setSyncingQueue(true);
     setFeedback(null);
     try {
       const res = await fetch("/api/admin/attendance", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ maThe: code, trangThai: attendanceStatus }),
+        body: JSON.stringify({
+          records: pendingQueue.map((q) => ({
+            maThe: q.maThe,
+            trangThai: q.trangThai,
+            gio: q.gio,
+          })),
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
-        setFeedback({ type: "error", text: data.error || "Lỗi điểm danh." });
+        setFeedback({
+          type: "error",
+          text: data.error || "Đồng bộ điểm danh thất bại.",
+        });
         return;
       }
-      if (data.alreadyExists) {
-        setFeedback({ type: "warning", text: data.message });
-      } else {
-        setFeedback({ type: "success", text: data.message });
-        void loadAttendance();
-      }
+      persistPendingQueue([]);
+      setShowQueueDrawer(false);
+      setFeedback({
+        type: "success",
+        text: data.message || "Đã đồng bộ tất cả lượt điểm danh lên hệ thống!",
+      });
+      void loadAttendance();
     } catch {
-      setFeedback({ type: "error", text: "Không thể kết nối máy chủ." });
+      setFeedback({
+        type: "error",
+        text: "Lỗi mạng khi đồng bộ. Dữ liệu tạm vẫn được giữ an toàn trên máy!",
+      });
     } finally {
-      setSubmitting(false);
+      setSyncingQueue(false);
     }
   };
 
@@ -407,18 +675,24 @@ export default function AdminPortal() {
       <div className="flex min-h-screen flex-col items-center justify-center bg-gradient-to-b from-slate-100 to-blue-50 px-4 py-10">
         <div className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-7 shadow-lg">
           <div className="mb-6 flex flex-col items-center text-center">
-            {siteSettings.logoUrl ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={siteSettings.logoUrl}
-                alt={siteSettings.siteName}
-                className="mb-3 h-14 w-14 rounded-2xl border border-slate-200 bg-white object-contain p-1 shadow-md"
-              />
-            ) : (
-              <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-blue-600 text-white shadow-md">
-                <ShieldCheck className="h-7 w-7" />
-              </div>
-            )}
+            <Link
+              href="/"
+              title="Về trang chủ"
+              className="transition hover:scale-105 active:scale-95"
+            >
+              {siteSettings.logoUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={siteSettings.logoUrl}
+                  alt={siteSettings.siteName}
+                  className="mb-3 h-14 w-14 rounded-2xl border border-slate-200 bg-white object-contain p-1 shadow-md"
+                />
+              ) : (
+                <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-blue-600 text-white shadow-md">
+                  <ShieldCheck className="h-7 w-7" />
+                </div>
+              )}
+            </Link>
             <h1 className="text-xl font-extrabold text-slate-900">
               {siteSettings.siteName} — Admin
             </h1>
@@ -502,29 +776,35 @@ export default function AdminPortal() {
             >
               <ArrowLeft className="h-4 w-4" />
             </Link>
-            {siteSettings.logoUrl && (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={siteSettings.logoUrl}
-                alt={siteSettings.siteName}
-                className="hidden h-9 w-9 shrink-0 rounded-xl border border-slate-200 bg-white object-contain p-0.5 sm:block"
-              />
-            )}
-            <div className="min-w-0">
-              <h1 className="truncate text-xs font-extrabold text-slate-900 sm:text-sm">
-                {siteSettings.siteName} • {user.fullName}
-              </h1>
-              <div className="flex items-center gap-1.5 text-[11px] text-slate-500 sm:text-xs">
-                <FileSpreadsheet className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
-                <span className="truncate">
-                  {storageMode === "google-apps-script"
-                    ? "Google Sheets (Apps Script)"
-                    : storageMode === "google-sheets-api"
-                    ? "Google Sheets (API)"
-                    : "Chế độ Demo Local"}
-                </span>
+            <Link
+              href="/"
+              className="flex min-w-0 items-center gap-2 transition hover:opacity-85"
+              title="Về trang chủ"
+            >
+              {siteSettings.logoUrl && (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={siteSettings.logoUrl}
+                  alt={siteSettings.siteName}
+                  className="hidden h-9 w-9 shrink-0 rounded-xl border border-slate-200 bg-white object-contain p-0.5 sm:block"
+                />
+              )}
+              <div className="min-w-0">
+                <h1 className="truncate text-xs font-extrabold text-slate-900 sm:text-sm">
+                  {siteSettings.siteName} • {user.fullName}
+                </h1>
+                <div className="flex items-center gap-1.5 text-[11px] text-slate-500 sm:text-xs">
+                  <FileSpreadsheet className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                  <span className="truncate">
+                    {storageMode === "google-apps-script"
+                      ? "Google Sheets (Apps Script)"
+                      : storageMode === "google-sheets-api"
+                      ? "Google Sheets (API)"
+                      : "Chế độ Demo Local"}
+                  </span>
+                </div>
               </div>
-            </div>
+            </Link>
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
@@ -847,6 +1127,35 @@ export default function AdminPortal() {
                 </div>
               ) : (
                 <>
+                  {/* Công tắc chọn Quét liên tục */}
+                  <div className="mb-3 flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+                    <div>
+                      <div className="text-xs font-bold text-slate-800">
+                        Quét liên tục
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {continuousScan
+                          ? "Đang bật: quét mã xong tự lưu tạm ngay"
+                          : "Đang tắt: quét xong hiện popup tên thiếu nhi để bấm điểm danh"}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={continuousScan}
+                      onClick={() => setContinuousScan((v) => !v)}
+                      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                        continuousScan ? "bg-emerald-600" : "bg-slate-300"
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                          continuousScan ? "translate-x-5" : "translate-x-0.5"
+                        }`}
+                      />
+                    </button>
+                  </div>
+
                   <div className="mb-3 flex gap-2">
                     {(["Có mặt", "Có phép", "Không phép"] as const).map(
                       (st) => {
@@ -877,6 +1186,7 @@ export default function AdminPortal() {
                   <QrScanner
                     onScan={(code) => void handleAttendanceScan(code)}
                     autoStart={true}
+                    fastMode={true}
                     placeholder="Nhập mã thẻ điểm danh (VD: GL001)"
                   />
                   {submitting && (
@@ -1102,6 +1412,227 @@ export default function AdminPortal() {
                   ))}
                 </div>
               )}
+            </div>
+          </div>
+        )}
+        {/* POPUP XÁC NHẬN ĐIỂM DANH (KHI TẮT QUÉT LIÊN TỤC) */}
+        {pendingAttendanceStudent && (
+          <div className="fixed inset-0 z-50 !m-0 flex items-end justify-center bg-slate-900/60 p-0 backdrop-blur-sm sm:items-center sm:p-4">
+            <div className="w-full max-w-md rounded-t-3xl bg-white p-6 pb-[calc(1.5rem+env(safe-area-inset-bottom))] text-center shadow-2xl sm:rounded-3xl sm:pb-6">
+              <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-full bg-emerald-100 text-emerald-600">
+                <UserCheck className="h-7 w-7" />
+              </div>
+
+              <div className="text-xs font-bold uppercase tracking-wide text-emerald-600">
+                Xác nhận điểm danh
+              </div>
+              <h3 className="mt-1 text-xl font-extrabold text-slate-900">
+                {pendingAttendanceStudent.tenThanh
+                  ? `${pendingAttendanceStudent.tenThanh} `
+                  : ""}
+                {pendingAttendanceStudent.hoTen}
+              </h3>
+              <p className="mt-1 text-xs text-slate-500">
+                Mã HV:{" "}
+                <span className="font-mono font-bold text-slate-700">
+                  {pendingAttendanceStudent.maThe}
+                </span>
+                {pendingAttendanceStudent.lop && (
+                  <>
+                    {" • "}Lớp:{" "}
+                    <span className="font-semibold text-slate-700">
+                      {pendingAttendanceStudent.lop}
+                    </span>
+                  </>
+                )}
+              </p>
+
+              {/* Chọn nhanh trạng thái ngay trong popup */}
+              <div className="mt-4 flex gap-2">
+                {(["Có mặt", "Có phép", "Không phép"] as const).map((st) => {
+                  const activeStyle =
+                    st === "Có mặt"
+                      ? "border-emerald-600 bg-emerald-600 text-white"
+                      : st === "Có phép"
+                      ? "border-blue-600 bg-blue-600 text-white"
+                      : "border-red-600 bg-red-600 text-white";
+                  return (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => setAttendanceStatus(st)}
+                      className={`flex-1 rounded-xl border py-2 text-xs font-bold transition ${
+                        attendanceStatus === st
+                          ? activeStyle
+                          : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
+                      }`}
+                    >
+                      {st}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="mt-5 flex gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setPendingAttendanceStudent(null)}
+                  className="flex-1 rounded-2xl border border-slate-300 bg-white py-3 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmPopupAttendance}
+                  disabled={submitting}
+                  className="flex-1 rounded-2xl bg-emerald-600 py-3 text-sm font-extrabold text-white shadow-sm transition hover:bg-emerald-700 disabled:opacity-60"
+                >
+                  Điểm danh
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* HỘP THOẠI NHỎ GÓC TRÁI MÀN HÌNH: THÔNG BÁO TÊN THIẾU NHI ĐÃ ĐIỂM DANH */}
+        {leftToast && (
+          <div
+            className={`fixed bottom-20 left-4 z-40 !m-0 flex max-w-[270px] items-center gap-2.5 rounded-2xl border px-3.5 py-2.5 shadow-xl backdrop-blur sm:bottom-20 sm:left-6 ${
+              leftToast.type === "success"
+                ? "border-emerald-200 bg-white/95 text-slate-900"
+                : leftToast.type === "warning"
+                ? "border-amber-200 bg-amber-50/95 text-amber-900"
+                : "border-red-200 bg-red-50/95 text-red-800"
+            }`}
+          >
+            <div
+              className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${
+                leftToast.type === "success"
+                  ? "bg-emerald-100 text-emerald-600"
+                  : leftToast.type === "warning"
+                  ? "bg-amber-100 text-amber-600"
+                  : "bg-red-100 text-red-600"
+              }`}
+            >
+              <CheckCircle2 className="h-4 w-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="truncate text-xs font-extrabold">
+                {leftToast.title}
+              </div>
+              <div className="truncate text-[11px] opacity-80">
+                {leftToast.subtitle}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* BONG BÓNG TRÒN KIỂU MESSENGER GÓC PHẢI MÀN HÌNH + BADGE SỐ NHỎ ĐỎ */}
+        {pendingQueue.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setShowQueueDrawer(true)}
+            title={`Có ${pendingQueue.length} lượt điểm danh chờ đồng bộ`}
+            className="fixed bottom-5 right-4 z-40 !m-0 flex h-14 w-14 items-center justify-center rounded-full bg-gradient-to-br from-blue-500 to-blue-700 text-white shadow-xl ring-4 ring-blue-500/20 transition hover:scale-105 active:scale-95 sm:bottom-6 sm:right-6"
+          >
+            <CloudUpload className="h-6 w-6" />
+            <span className="absolute -right-1 -top-1 flex h-6 min-w-[24px] items-center justify-center rounded-full bg-red-500 px-1.5 text-[11px] font-extrabold text-white shadow-md ring-2 ring-white">
+              {pendingQueue.length > 99 ? "99+" : pendingQueue.length}
+            </span>
+          </button>
+        )}
+
+        {/* POPUP / DRAWER DANH SÁCH LƯU TẠM & NÚT ĐỒNG BỘ TẤT CẢ */}
+        {showQueueDrawer && (
+          <div className="fixed inset-0 z-50 !m-0 flex items-end justify-center bg-slate-900/60 p-0 backdrop-blur-sm sm:items-center sm:p-4">
+            <div className="flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl bg-white pb-[env(safe-area-inset-bottom)] shadow-2xl sm:rounded-3xl sm:pb-0">
+              <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-100 text-blue-700">
+                    <CloudUpload className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-extrabold text-slate-900">
+                      Điểm danh lưu tạm ({pendingQueue.length} lượt)
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Đang lưu trên máy, bấm nút bên dưới để đồng bộ tất cả lên
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowQueueDrawer(false)}
+                  className="rounded-xl p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+
+              <div className="flex-1 space-y-2 overflow-y-auto p-4">
+                {pendingQueue.map((item) => (
+                  <div
+                    key={item.localId}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5"
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-extrabold text-slate-900">
+                        {item.hoTen}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {item.maThe}
+                        {item.lop ? ` • ${item.lop}` : ""} • {item.gio}
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <span
+                        className={`rounded-lg px-2 py-0.5 text-[11px] font-bold ${
+                          item.trangThai === "Có mặt"
+                            ? "bg-emerald-100 text-emerald-700"
+                            : item.trangThai === "Có phép"
+                            ? "bg-blue-100 text-blue-700"
+                            : "bg-red-100 text-red-700"
+                        }`}
+                      >
+                        {item.trangThai}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveQueuedItem(item.localId)}
+                        className="rounded-lg p-1 text-red-500 hover:bg-red-50"
+                        title="Xóa khỏi danh sách tạm"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-2 border-t border-slate-200 bg-slate-50 px-4 py-3.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    persistPendingQueue([]);
+                    setShowQueueDrawer(false);
+                  }}
+                  disabled={syncingQueue}
+                  className="rounded-xl border border-red-200 bg-white px-3.5 py-2.5 text-xs font-bold text-red-600 hover:bg-red-50 disabled:opacity-50"
+                >
+                  Xóa hết
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSyncAllPending()}
+                  disabled={syncingQueue || pendingQueue.length === 0}
+                  className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-extrabold text-white shadow-sm transition hover:bg-blue-700 disabled:opacity-60"
+                >
+                  <CloudUpload className="h-4 w-4" />
+                  {syncingQueue
+                    ? "Đang đồng bộ lên Google Sheets..."
+                    : `Đồng bộ tất cả (${pendingQueue.length})`}
+                </button>
+              </div>
             </div>
           </div>
         )}

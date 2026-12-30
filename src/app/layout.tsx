@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { readSiteSettings } from "@/lib/site-settings";
+import ScrollToTopButton from "@/components/ScrollToTopButton";
 import "./globals.css";
 
 export const viewport: Viewport = {
@@ -27,6 +28,7 @@ export default function RootLayout({
     <html lang="vi">
       <body className="min-h-[100dvh] overflow-x-hidden bg-slate-50 text-slate-900 antialiased">
         {children}
+        <ScrollToTopButton />
       </body>
     </html>
   );

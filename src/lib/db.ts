@@ -344,6 +344,50 @@ export async function addCatechismAttendance(
   return record;
 }
 
+export async function addCatechismAttendanceBatch(
+  records: CatechismAttendance[]
+): Promise<number> {
+  if (records.length === 0) return 0;
+  const mode = getStorageMode();
+  if (mode === "google-apps-script") {
+    try {
+      await callAppsScript("addAttendanceBatch", { records });
+      return records.length;
+    } catch {
+      // Fallback nếu người dùng chưa cập nhật Code.gs mới
+      for (const r of records) {
+        await callAppsScript("addAttendance", { record: r });
+      }
+      return records.length;
+    }
+  }
+  if (mode === "google-sheets-api") {
+    const sheets = getSheetsClient();
+    await sheets.spreadsheets.values.append({
+      spreadsheetId: process.env.GOOGLE_SHEET_ID!,
+      range: "DiemDanhGiaoLy!A:H",
+      valueInputOption: "USER_ENTERED",
+      requestBody: {
+        values: records.map((record) => [
+          record.id,
+          record.ngay,
+          record.gio,
+          record.maThe,
+          record.hoTen,
+          record.lop,
+          record.trangThai,
+          record.nguoiDiemDanh,
+        ]),
+      },
+    });
+    return records.length;
+  }
+  const db = await readLocalDb();
+  db.catechismAttendance = [...records, ...db.catechismAttendance];
+  await writeLocalDb(db);
+  return records.length;
+}
+
 export async function addLessonScore(record: LessonScore): Promise<LessonScore> {
   const mode = getStorageMode();
   if (mode === "google-apps-script") {

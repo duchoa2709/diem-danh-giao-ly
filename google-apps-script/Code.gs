@@ -82,6 +82,17 @@ function doPost(e) {
       sheet.appendRow([r.id, r.ngay, r.gio, r.maThe, r.hoTen, r.lop, r.trangThai, r.nguoiDiemDanh]);
       return jsonResponse({ ok: true, data: r });
     }
+    if (action === "addAttendanceBatch") {
+      var batch = payload.records || [];
+      if (batch.length > 0) {
+        var bSheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("DiemDanhGiaoLy");
+        var bRows = batch.map(function (r) {
+          return [r.id, r.ngay, r.gio, r.maThe, r.hoTen, r.lop, r.trangThai, r.nguoiDiemDanh];
+        });
+        bSheet.getRange(bSheet.getLastRow() + 1, 1, bRows.length, 8).setValues(bRows);
+      }
+      return jsonResponse({ ok: true, data: { count: batch.length } });
+    }
     if (action === "addScore") {
       var s = payload.record;
       var scoreSheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("DiemBaiHoc");

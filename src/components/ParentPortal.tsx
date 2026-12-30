@@ -102,8 +102,12 @@ export default function ParentPortal({
     if (!code) return;
     trackEvent("qr_scan");
     setLastScannedCode(code);
+    // Đóng mục quét & hiện popup loading ngay lập tức khi vừa nhận mã QR
+    setShowScanner(false);
     setLoading(true);
     setError(null);
+    setProfile(null);
+    setShowSuccessPopup(true);
     setShowNotFoundPopup(false);
     setShowScoresSection(false);
     try {
@@ -115,7 +119,6 @@ export default function ParentPortal({
         setProfile(null);
         setShowSuccessPopup(false);
         if (res.status === 404) {
-          setShowScanner(false);
           setRedirectCountdown(5);
           setShowNotFoundPopup(true);
           setError(
@@ -127,10 +130,8 @@ export default function ParentPortal({
         return;
       }
       setProfile(data as StudentProfileResponse);
-      // Quét thành công -> đóng mục quét mã QR & bật popup
-      setShowScanner(false);
-      setShowSuccessPopup(true);
     } catch {
+      setShowSuccessPopup(false);
       setError("Lỗi kết nối máy chủ. Vui lòng thử lại.");
     } finally {
       setLoading(false);
@@ -191,7 +192,12 @@ export default function ParentPortal({
       {/* Thanh menu trên cùng (cố định khi cuộn) */}
       <header className="sticky top-0 z-20 border-b border-slate-200/80 bg-white/95 pt-[env(safe-area-inset-top)] shadow-sm backdrop-blur">
         <div className="mx-auto flex max-w-3xl items-center justify-between gap-2 px-3 py-2.5 sm:px-4 sm:py-3">
-          <div className="flex min-w-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={handleReopenScanner}
+            title="Về trang chủ"
+            className="flex min-w-0 items-center gap-2 text-left transition hover:opacity-85 active:scale-[0.99]"
+          >
             {siteSettings.logoUrl ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img
@@ -212,7 +218,7 @@ export default function ParentPortal({
                 {siteSettings.siteSubtitle}
               </p>
             </div>
-          </div>
+          </button>
 
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             {/* Khi mục quét mã đang đóng -> hiện nút trên menu để mở lại */}
@@ -282,12 +288,6 @@ export default function ParentPortal({
                 </button>
               ))}
             </div>
-          </div>
-        )}
-
-        {loading && (
-          <div className="rounded-2xl border border-blue-100 bg-blue-50 p-4 text-center text-sm font-medium text-blue-700">
-            Đang tải hồ sơ thiếu nhi...
           </div>
         )}
 
@@ -652,79 +652,97 @@ export default function ParentPortal({
         </div>
       )}
 
-      {/* POPUP QUÉT THÀNH CÔNG CHO PHỤ HUYNH */}
-      {showSuccessPopup && profile && (
+      {/* POPUP QUÉT THÀNH CÔNG (CÓ HOẠT ẢNH LOADING NGAY KHI VỪA QUÉT) */}
+      {showSuccessPopup && (loading || profile) && (
         <div className="fixed inset-0 z-50 !m-0 flex items-end justify-center bg-slate-900/60 p-0 backdrop-blur-sm sm:items-center sm:p-4">
           <div className="relative w-full max-w-md rounded-t-3xl bg-white p-6 pb-[calc(1.5rem+env(safe-area-inset-bottom))] text-center shadow-2xl sm:rounded-3xl sm:pb-6">
-            <button
-              type="button"
-              onClick={() => setShowSuccessPopup(false)}
-              className="absolute right-4 top-4 rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-              title="Đóng"
-            >
-              <X className="h-5 w-5" />
-            </button>
+            {loading || !profile ? (
+              <div className="py-6">
+                <div className="relative mx-auto mb-4 flex h-16 w-16 items-center justify-center">
+                  <span className="absolute inset-0 animate-ping rounded-full bg-blue-400/30" />
+                  <span className="h-14 w-14 animate-spin rounded-full border-4 border-blue-100 border-t-blue-600" />
+                  <QrCode className="absolute h-6 w-6 text-blue-600" />
+                </div>
+                <h3 className="text-base font-extrabold text-slate-900">
+                  Đã quét mã thành công!
+                </h3>
+                <p className="mt-1.5 text-xs font-medium text-slate-500">
+                  Đang tải thông tin thiếu nhi, vui lòng chờ giây lát...
+                </p>
+              </div>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setShowSuccessPopup(false)}
+                  className="absolute right-4 top-4 rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                  title="Đóng"
+                >
+                  <X className="h-5 w-5" />
+                </button>
 
-            <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-full bg-emerald-100 text-emerald-600">
-              <CheckCircle2 className="h-8 w-8" />
-            </div>
+                <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-full bg-emerald-100 text-emerald-600">
+                  <CheckCircle2 className="h-8 w-8" />
+                </div>
 
-            <h3 className="text-lg font-extrabold text-emerald-700">
-              Quét thành công!
-            </h3>
+                <h3 className="text-lg font-extrabold text-emerald-700">
+                  Quét thành công!
+                </h3>
 
-            <p className="mt-2 text-sm text-slate-600">
-              Xin chào phụ huynh của em:
-            </p>
-            <div className="mt-1 text-xl font-extrabold text-slate-900">
-              {studentFullDisplayName}
-            </div>
-            <div className="mt-1 text-xs text-slate-500">
-              Mã HV:{" "}
-              <span className="font-mono font-bold text-slate-700">
-                {profile.student.maThe}
-              </span>
-              {profile.student.lop && (
-                <>
-                  {" • "}Lớp:{" "}
-                  <span className="font-semibold text-slate-700">
-                    {profile.student.lop}
+                <p className="mt-2 text-sm text-slate-600">
+                  Xin chào phụ huynh của em:
+                </p>
+                <div className="mt-1 text-xl font-extrabold text-slate-900">
+                  {studentFullDisplayName}
+                </div>
+                <div className="mt-1 text-xs text-slate-500">
+                  Mã HV:{" "}
+                  <span className="font-mono font-bold text-slate-700">
+                    {profile.student.maThe}
                   </span>
-                </>
-              )}
-            </div>
-
-            {/* 2 Nút chức năng chính cho phụ huynh */}
-            <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <button
-                type="button"
-                onClick={handleOpenMassCheck}
-                className="flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-blue-200 bg-blue-600 px-4 py-4 text-white shadow-sm transition hover:bg-blue-700"
-              >
-                <div className="flex items-center gap-1.5 text-sm font-extrabold">
-                  <CalendarCheck2 className="h-5 w-5" />
-                  <span>Kiểm tra đi lễ</span>
+                  {profile.student.lop && (
+                    <>
+                      {" • "}Lớp:{" "}
+                      <span className="font-semibold text-slate-700">
+                        {profile.student.lop}
+                      </span>
+                    </>
+                  )}
                 </div>
-                <span className="inline-flex items-center gap-1 text-[11px] text-blue-100">
-                  Mở trang tra cứu
-                  <ExternalLink className="h-3 w-3" />
-                </span>
-              </button>
 
-              <button
-                type="button"
-                onClick={handleViewLessonScores}
-                className="flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-amber-300 bg-amber-500 px-4 py-4 text-white shadow-sm transition hover:bg-amber-600"
-              >
-                <div className="flex items-center gap-1.5 text-sm font-extrabold">
-                  <Award className="h-5 w-5" />
-                  <span>Kiểm tra điểm bài học</span>
+                {/* 2 Nút chức năng chính cho phụ huynh */}
+                <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    onClick={handleOpenMassCheck}
+                    className="flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-blue-200 bg-blue-600 px-4 py-4 text-white shadow-sm transition hover:bg-blue-700"
+                  >
+                    <div className="flex items-center gap-1.5 text-sm font-extrabold">
+                      <CalendarCheck2 className="h-5 w-5" />
+                      <span>Kiểm tra đi lễ</span>
+                    </div>
+                    <span className="inline-flex items-center gap-1 text-[11px] text-blue-100">
+                      Mở trang tra cứu
+                      <ExternalLink className="h-3 w-3" />
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleViewLessonScores}
+                    className="flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-amber-300 bg-amber-500 px-4 py-4 text-white shadow-sm transition hover:bg-amber-600"
+                  >
+                    <div className="flex items-center gap-1.5 text-sm font-extrabold">
+                      <Award className="h-5 w-5" />
+                      <span>Kiểm tra điểm bài học</span>
+                    </div>
+                    <span className="text-[11px] text-amber-100">
+                      Xem bảng điểm giáo lý
+                    </span>
+                  </button>
                 </div>
-                <span className="text-[11px] text-amber-100">
-                  Xem bảng điểm giáo lý
-                </span>
-              </button>
-            </div>
+              </>
+            )}
           </div>
         </div>
       )}

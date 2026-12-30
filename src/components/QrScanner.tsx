@@ -15,6 +15,7 @@ interface QrScannerProps {
   onScan: (decodedText: string) => void;
   autoStart?: boolean;
   pauseAfterScan?: boolean;
+  fastMode?: boolean;
   placeholder?: string;
 }
 
@@ -69,6 +70,7 @@ export default function QrScanner({
   onScan,
   autoStart = true,
   pauseAfterScan = false,
+  fastMode = false,
   placeholder = "Nhập mã thẻ thủ công (VD: GL001)",
 }: QrScannerProps) {
   const uniqueId = useId().replace(/:/g, "");
@@ -205,26 +207,35 @@ export default function QrScanner({
       if (!container) return;
       container.innerHTML = "";
 
-      const html5QrCode = new Html5Qrcode(elementId);
+      const html5QrCode = new Html5Qrcode(elementId, {
+        verbose: false,
+        experimentalFeatures: {
+          // Dùng BarcodeDetector phần cứng của trình duyệt (Android Chrome / Edge) để quét siêu nhanh
+          useBarCodeDetectorIfSupported: true,
+        },
+      });
       scannerRef.current = html5QrCode;
 
       const scanConfig = {
-        fps: 10,
+        fps: fastMode ? 20 : 14,
         qrbox: (viewfinderWidth: number, viewfinderHeight: number) => {
           const minEdge = Math.min(viewfinderWidth, viewfinderHeight);
-          const size = Math.max(220, Math.floor(minEdge * 0.8));
+          const size = Math.max(220, Math.floor(minEdge * 0.82));
           return { width: size, height: size };
         },
         aspectRatio: 1.0,
       };
 
+      const cooldownMs = fastMode ? 1500 : 2200;
+
       const onDecoded = (decodedText: string) => {
         const clean = normalizeStudentCode(decodedText);
         if (!clean) return;
         const now = Date.now();
+        // Mã khác nhau quét liên tiếp với độ trễ 0ms; chỉ chống lặp cùng 1 mã
         if (
           clean === lastScanRef.current.code &&
-          now - lastScanRef.current.at < 2500
+          now - lastScanRef.current.at < cooldownMs
         ) {
           return;
         }

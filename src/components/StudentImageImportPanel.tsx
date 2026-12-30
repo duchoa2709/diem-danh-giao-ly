@@ -48,7 +48,53 @@ export default function StudentImageImportPanel({
     }
   };
 
-  const handleImagePick = (e: React.ChangeEvent<HTMLInputElement>) => {
+  /**
+   * Tự động thu gọn & nén ảnh trên trình duyệt (tối đa 1600px, JPEG 0.85)
+   * để ảnh chụp điện thoại 5-10MB chỉ còn ~200-350KB -> không bị lỗi quá dung lượng 4.5MB trên Vercel và AI đọc nhanh gấp 4 lần.
+   */
+  const compressImageFile = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error("Không thể đọc tệp ảnh."));
+      reader.onload = () => {
+        const dataUrl = typeof reader.result === "string" ? reader.result : "";
+        if (!dataUrl) {
+          reject(new Error("Dữ liệu ảnh trống."));
+          return;
+        }
+        const img = new Image();
+        img.onerror = () => resolve(dataUrl);
+        img.onload = () => {
+          const maxDim = 1600;
+          let { width, height } = img;
+          if (width > maxDim || height > maxDim) {
+            if (width >= height) {
+              height = Math.round((height * maxDim) / width);
+              width = maxDim;
+            } else {
+              width = Math.round((width * maxDim) / height);
+              height = maxDim;
+            }
+          }
+          const canvas = document.createElement("canvas");
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) {
+            resolve(dataUrl);
+            return;
+          }
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, width, height);
+          ctx.drawImage(img, 0, 0, width, height);
+          resolve(canvas.toDataURL("image/jpeg", 0.85));
+        };
+        img.src = dataUrl;
+      };
+      reader.readAsDataURL(file);
+    });
+
+  const handleImagePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     if (!file.type.startsWith("image/")) {
@@ -58,20 +104,19 @@ export default function StudentImageImportPanel({
       });
       return;
     }
-    if (file.size > 6 * 1024 * 1024) {
+    if (file.size > 15 * 1024 * 1024) {
       onFeedback({
         type: "error",
-        text: "Ảnh quá lớn. Vui lòng chọn ảnh dưới 6MB.",
+        text: "Ảnh quá lớn. Vui lòng chọn ảnh dưới 15MB.",
       });
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === "string") {
-        setImagePreview(reader.result);
-      }
-    };
-    reader.readAsDataURL(file);
+    try {
+      const compressed = await compressImageFile(file);
+      setImagePreview(compressed);
+    } catch {
+      onFeedback({ type: "error", text: "Không thể xử lý hình ảnh này." });
+    }
   };
 
   const handleExtractFromImage = async () => {
@@ -91,11 +136,28 @@ export default function StudentImageImportPanel({
           imageDataUrl: imagePreview,
         }),
       });
-      const data = await res.json();
+      const rawText = await res.text();
+      let data: { students?: Student[]; error?: string } = {};
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        onFeedback({
+          type: "error",
+          text:
+            res.status === 413
+              ? "Ảnh gửi lên vượt quá giới hạn dung lượng của server (413). Hãy chọn lại ảnh."
+              : res.status === 504
+              ? "AI xử lý quá thời gian chờ (504). Vui lòng thử lại."
+              : `Lỗi máy chủ (HTTP ${res.status}): ${rawText.slice(0, 120)}`,
+        });
+        return;
+      }
       if (!res.ok) {
         onFeedback({
           type: "error",
-          text: data.error || "Không thể trích xuất thông tin từ ảnh.",
+          text:
+            data.error ||
+            `Không thể trích xuất thông tin từ ảnh (HTTP ${res.status}).`,
         });
         return;
       }
@@ -112,10 +174,12 @@ export default function StudentImageImportPanel({
       setDraftStudents(extracted);
       setShowImageInPopup(true);
       setShowConfirmPopup(true);
-    } catch {
+    } catch (err) {
       onFeedback({
         type: "error",
-        text: "Lỗi kết nối khi gọi AI trích xuất ảnh.",
+        text: `Lỗi kết nối khi gọi AI trích xuất ảnh: ${
+          err instanceof Error ? err.message : "Không rõ nguyên nhân"
+        }`,
       });
     } finally {
       setExtracting(false);

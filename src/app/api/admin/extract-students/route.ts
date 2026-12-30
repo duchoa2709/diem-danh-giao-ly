@@ -3,6 +3,8 @@ import { getAdminSession } from "@/lib/auth";
 import { readSiteSettings } from "@/lib/site-settings";
 import type { Student } from "@/types";
 
+export const maxDuration = 60;
+
 export async function POST(request: Request) {
   const session = await getAdminSession();
   if (!session) {
@@ -83,6 +85,7 @@ Chỉ trả về JSON array thuần túy.`;
       "gemini-3.5-flash-lite",
       "gemini-2.5-flash-lite",
       "gemini-2.5-flash",
+      "gemini-2.0-flash",
     ].filter(Boolean) as string[];
 
     let res: Response | null = null;

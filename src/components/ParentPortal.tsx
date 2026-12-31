@@ -283,7 +283,7 @@ export default function ParentPortal({ siteSettings }: ParentPortalProps) {
 
             <QrScanner
               onScan={(code) => void lookupStudent(code)}
-              autoStart={true}
+              autoStart={false}
               placeholder="Nhập mã số học viên"
             />
           </div>

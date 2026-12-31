@@ -68,10 +68,10 @@ function pickPrimaryRearCamera(cameras: CameraOption[]): CameraOption | null {
 
 export default function QrScanner({
   onScan,
-  autoStart = true,
+  autoStart = false,
   pauseAfterScan = false,
   fastMode = false,
-  placeholder = "Nhập mã thẻ thủ công (VD: GL001)",
+  placeholder = "Nhập mã thẻ thủ công",
 }: QrScannerProps) {
   const uniqueId = useId().replace(/:/g, "");
   const elementId = `qr-reader-${uniqueId}`;
@@ -536,7 +536,7 @@ export default function QrScanner({
             className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100"
           >
             <RefreshCw className="h-3.5 w-3.5" />
-            Mở lại
+            Bật camera
           </button>
         )}
       </div>

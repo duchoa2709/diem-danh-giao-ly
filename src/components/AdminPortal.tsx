@@ -1396,9 +1396,9 @@ export default function AdminPortal() {
 
                   <QrScanner
                     onScan={(code) => void handleAttendanceScan(code)}
-                    autoStart={true}
+                    autoStart={false}
                     fastMode={true}
-                    placeholder="Nhập mã thẻ điểm danh (VD: GL001)"
+                    placeholder="Nhập mã thẻ điểm danh"
                   />
                   {submitting && (
                     <p className="mt-2 text-center text-xs text-blue-600">
@@ -1463,8 +1463,8 @@ export default function AdminPortal() {
 
               <QrScanner
                 onScan={(code) => void handleScoreQrScan(code)}
-                autoStart={true}
-                placeholder="Nhập mã thẻ để nhập điểm (VD: GL001)"
+                autoStart={false}
+                placeholder="Nhập mã thẻ để nhập điểm"
               />
 
               <form

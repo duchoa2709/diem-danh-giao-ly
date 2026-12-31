@@ -12,16 +12,19 @@ import {
   RefreshCw,
   Save,
   Search,
+  Sparkles,
   Trash2,
   User,
   Users,
   X,
 } from "lucide-react";
 import AttendanceCalendar from "./AttendanceCalendar";
+import StudentImageImportPanel from "./StudentImageImportPanel";
 import type { Student, StudentProfileResponse } from "@/types";
 
 interface StudentDirectoryPanelProps {
   tiniStudentBaseUrl: string;
+  canUseAiImport?: boolean;
 }
 
 const STUDENTS_CACHE_STORAGE_KEY = "gl_students_cache_v1";
@@ -45,6 +48,32 @@ function formatBirthDate(val?: string): string {
   return s;
 }
 
+function toDateInputValue(val?: string): string {
+  if (!val) return "";
+  const s = val.trim();
+  if (!s) return "";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const dmy = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (dmy) {
+    return `${dmy[3]}-${dmy[2].padStart(2, "0")}-${dmy[1].padStart(2, "0")}`;
+  }
+  const parsed = new Date(s);
+  if (!Number.isNaN(parsed.getTime())) {
+    const y = parsed.getFullYear();
+    const m = String(parsed.getMonth() + 1).padStart(2, "0");
+    const d = String(parsed.getDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+  }
+  return "";
+}
+
+function fromDateInputValue(iso: string): string {
+  if (!iso) return "";
+  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return iso;
+  return `${m[3]}/${m[2]}/${m[1]}`;
+}
+
 const EMPTY_STUDENT: Student = {
   maThe: "",
   tenThanh: "",
@@ -57,14 +86,16 @@ const EMPTY_STUDENT: Student = {
 
 export default function StudentDirectoryPanel({
   tiniStudentBaseUrl,
+  canUseAiImport = false,
 }: StudentDirectoryPanelProps) {
   const [students, setStudents] = useState<Student[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{
-    type: "success" | "error";
+    type: "success" | "warning" | "error";
     text: string;
   } | null>(null);
+  const [showAiImport, setShowAiImport] = useState(false);
 
   const [selectedClass, setSelectedClass] = useState<string>("ALL");
   const [searchQuery, setSearchQuery] = useState<string>("");
@@ -281,6 +312,8 @@ export default function StudentDirectoryPanel({
             className={`flex items-center justify-between gap-2 rounded-2xl border px-4 py-3 text-xs font-bold shadow-xl backdrop-blur ${
               notice.type === "success"
                 ? "border-emerald-200 bg-emerald-50/95 text-emerald-900"
+                : notice.type === "warning"
+                ? "border-amber-200 bg-amber-50/95 text-amber-900"
                 : "border-red-200 bg-red-50/95 text-red-800"
             }`}
           >
@@ -320,7 +353,7 @@ export default function StudentDirectoryPanel({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={openCreateModal}
@@ -329,6 +362,20 @@ export default function StudentDirectoryPanel({
               <Plus className="h-4 w-4" />
               Thêm thiếu nhi
             </button>
+            {canUseAiImport && (
+              <button
+                type="button"
+                onClick={() => setShowAiImport((v) => !v)}
+                className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold shadow-sm transition active:scale-95 ${
+                  showAiImport
+                    ? "bg-indigo-700 text-white hover:bg-indigo-800"
+                    : "border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
+                }`}
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                {showAiImport ? "Đóng nhập AI" : "Nhập từ ảnh (AI)"}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => void loadStudents()}
@@ -341,6 +388,18 @@ export default function StudentDirectoryPanel({
             </button>
           </div>
         </div>
+
+        {/* Khu vực nhập nhanh thiếu nhi từ ảnh bằng AI ngay trong trang Danh sách */}
+        {canUseAiImport && showAiImport && (
+          <div className="mb-4">
+            <StudentImageImportPanel
+              onFeedback={(fb) => setNotice(fb)}
+              onSaved={() => {
+                void loadStudents();
+              }}
+            />
+          </div>
+        )}
 
         {/* Bộ lọc lớp & tìm kiếm */}
         <div className="mb-4 flex flex-col gap-2.5 sm:flex-row">
@@ -585,6 +644,24 @@ export default function StudentDirectoryPanel({
               onSubmit={handleSubmitForm}
               className="flex-1 space-y-3 overflow-y-auto p-5"
             >
+              {formMode === "create" && canUseAiImport && (
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-2.5">
+                  <span className="text-[11px] font-medium text-indigo-900">
+                    Có sẵn ảnh danh sách hoặc thẻ thiếu nhi?
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFormMode(null);
+                      setShowAiImport(true);
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-indigo-700"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    Nhập từ ảnh (AI)
+                  </button>
+                </div>
+              )}
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block text-xs font-bold text-slate-700">
@@ -642,16 +719,15 @@ export default function StudentDirectoryPanel({
                     Ngày sinh
                   </label>
                   <input
-                    type="text"
-                    value={formStudent.ngaySinh || ""}
+                    type="date"
+                    value={toDateInputValue(formStudent.ngaySinh)}
                     onChange={(e) =>
                       setFormStudent((p) => ({
                         ...p,
-                        ngaySinh: e.target.value,
+                        ngaySinh: fromDateInputValue(e.target.value),
                       }))
                     }
-                    placeholder="DD/MM/YYYY"
-                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs focus:border-sky-500 focus:outline-none"
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs focus:border-sky-500 focus:outline-none"
                   />
                 </div>
 

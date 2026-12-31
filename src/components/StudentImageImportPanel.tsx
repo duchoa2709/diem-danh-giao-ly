@@ -23,6 +23,7 @@ import type { Student } from "@/types";
 
 interface StudentImageImportPanelProps {
   onFeedback: (fb: { type: "success" | "warning" | "error"; text: string }) => void;
+  onSaved?: () => void;
 }
 
 interface QueuedImage {
@@ -48,8 +49,35 @@ function normalizeName(name: string): string {
   return name.trim().toLowerCase().replace(/\s+/g, " ");
 }
 
+function toDateInputValue(val?: string): string {
+  if (!val) return "";
+  const s = val.trim();
+  if (!s) return "";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const dmy = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (dmy) {
+    return `${dmy[3]}-${dmy[2].padStart(2, "0")}-${dmy[1].padStart(2, "0")}`;
+  }
+  const parsed = new Date(s);
+  if (!Number.isNaN(parsed.getTime())) {
+    const y = parsed.getFullYear();
+    const m = String(parsed.getMonth() + 1).padStart(2, "0");
+    const d = String(parsed.getDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+  }
+  return "";
+}
+
+function fromDateInputValue(iso: string): string {
+  if (!iso) return "";
+  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return iso;
+  return `${m[3]}/${m[2]}/${m[1]}`;
+}
+
 export default function StudentImageImportPanel({
   onFeedback,
+  onSaved,
 }: StudentImageImportPanelProps) {
   const [queuedImages, setQueuedImages] = useState<QueuedImage[]>([]);
   const [extracting, setExtracting] = useState(false);
@@ -616,6 +644,7 @@ export default function StudentImageImportPanel({
       // Xóa các ảnh đã xử lý xong khỏi hàng đợi (giữ lại ảnh pending/error nếu có)
       setQueuedImages((prev) => prev.filter((img) => img.status !== "done"));
       void loadExistingStudents();
+      onSaved?.();
     } catch {
       onFeedback({ type: "error", text: "Lỗi kết nối khi lưu học viên." });
     } finally {
@@ -1121,13 +1150,17 @@ export default function StudentImageImportPanel({
                       />
                       <div className="grid grid-cols-3 gap-2">
                         <input
-                          type="text"
-                          value={row.ngaySinh || ""}
+                          type="date"
+                          value={toDateInputValue(row.ngaySinh)}
                           onChange={(e) =>
-                            updateDraftField(idx, "ngaySinh", e.target.value)
+                            updateDraftField(
+                              idx,
+                              "ngaySinh",
+                              fromDateInputValue(e.target.value)
+                            )
                           }
-                          placeholder="Ngày sinh"
-                          className="rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs"
+                          title="Ngày sinh"
+                          className="rounded-xl border border-slate-300 bg-white px-2 py-2 text-xs"
                         />
                         <select
                           value={row.gioiTinh || ""}
@@ -1255,17 +1288,16 @@ export default function StudentImageImportPanel({
                           </td>
                           <td className="p-1.5">
                             <input
-                              type="text"
-                              value={row.ngaySinh || ""}
+                              type="date"
+                              value={toDateInputValue(row.ngaySinh)}
                               onChange={(e) =>
                                 updateDraftField(
                                   idx,
                                   "ngaySinh",
-                                  e.target.value
+                                  fromDateInputValue(e.target.value)
                                 )
                               }
-                              placeholder="20/10/2019"
-                              className="w-24 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
+                              className="w-32 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
                             />
                           </td>
                           <td className="p-1.5">

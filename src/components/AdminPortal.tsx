@@ -1270,6 +1270,7 @@ export default function AdminPortal() {
         {mode === "students" && (
           <StudentDirectoryPanel
             tiniStudentBaseUrl={siteSettings.tiniStudentBaseUrl}
+            canUseAiImport={isSuperAdmin}
           />
         )}
 

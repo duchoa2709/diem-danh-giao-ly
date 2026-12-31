@@ -6,6 +6,8 @@ import {
   toPublicSiteSettings,
   writeSiteSettings,
 } from "@/lib/site-settings";
+import { getAppsScriptSecret } from "@/lib/db";
+import { safeParseJson } from "@/lib/security";
 
 export async function GET(request: Request) {
   const settings = await readSiteSettings();
@@ -50,7 +52,7 @@ export async function PUT(request: Request) {
   }
 
   try {
-    const body = (await request.json()) as {
+    const body = await safeParseJson<{
       siteName?: string;
       siteSubtitle?: string;
       logoUrl?: string;
@@ -58,7 +60,13 @@ export async function PUT(request: Request) {
       googleAppsScriptUrl?: string;
       geminiApiKey?: string;
       reset?: boolean;
-    };
+    }>(request);
+    if (!body) {
+      return NextResponse.json(
+        { error: "Dữ liệu JSON không hợp lệ." },
+        { status: 400 }
+      );
+    }
 
     if (body.reset) {
       const current = await readSiteSettings();
@@ -133,7 +141,10 @@ export async function PUT(request: Request) {
           const testRes = await fetch(googleAppsScriptUrl, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ action: "getAll" }),
+            body: JSON.stringify({
+              action: "getAll",
+              secret: getAppsScriptSecret(),
+            }),
             cache: "no-store",
           });
           const text = await testRes.text();

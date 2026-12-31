@@ -1,14 +1,32 @@
 import { NextResponse } from "next/server";
+import { getAdminSession } from "@/lib/auth";
 import { getDatabase, getStorageMode } from "@/lib/db";
 import { readAttendanceSchedule } from "@/lib/attendance-schedule";
 import { normalizeStudentCode } from "@/lib/student-code";
+import { checkRateLimit, getClientIp } from "@/lib/security";
 import type { StudentProfileResponse } from "@/types";
 
 export async function GET(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ code: string }> }
 ) {
   try {
+    const session = await getAdminSession();
+
+    // BUG-12: Giới hạn tần suất tra cứu công khai chống quét hàng loạt mã học viên
+    if (!session) {
+      const ip = getClientIp(request);
+      const limit = checkRateLimit(`student_lookup:${ip}`, 30, 60 * 1000);
+      if (!limit.allowed) {
+        return NextResponse.json(
+          {
+            error: `Bạn đang tra cứu quá nhanh. Vui lòng thử lại sau ${limit.retryAfterSec} giây.`,
+          },
+          { status: 429 }
+        );
+      }
+    }
+
     const { code } = await context.params;
     const rawCode = normalizeStudentCode(decodeURIComponent(code || ""));
     if (!rawCode) {
@@ -55,8 +73,16 @@ export async function GET(
       )
       .sort((a, b) => `${b.ngay} ${b.gio}`.localeCompare(`${a.ngay} ${a.gio}`));
 
+    // BUG-12: Ẩn SĐT phụ huynh khỏi API công khai (chỉ trả về khi Admin/GLV đã đăng nhập)
+    const safeStudent = session
+      ? student
+      : {
+          ...student,
+          sdtPhuHuynh: "",
+        };
+
     const payload: StudentProfileResponse = {
-      student,
+      student: safeStudent,
       diemBaiHoc,
       diemTrungBinh,
       lichSuDiemDanhGiaoLy,

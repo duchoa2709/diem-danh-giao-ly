@@ -199,7 +199,7 @@ export default function AdminUsersPanel({
             required
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            placeholder="Mật khẩu (tối thiểu 4 ký tự)"
+            placeholder="Mật khẩu (tối thiểu 6 ký tự)"
             className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus:outline-none"
           />
         </div>

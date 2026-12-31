@@ -19,11 +19,11 @@ import {
 import QrScanner from "./QrScanner";
 import AttendanceCalendar from "./AttendanceCalendar";
 import { normalizeStudentCode } from "@/lib/student-code";
-import type { SiteSettings } from "@/lib/site-settings";
+import type { PublicSiteSettings } from "@/lib/site-settings";
 import type { StudentProfileResponse } from "@/types";
 
 interface ParentPortalProps {
-  siteSettings: SiteSettings;
+  siteSettings: PublicSiteSettings;
   storageMode: string;
 }
 
@@ -139,7 +139,12 @@ export default function ParentPortal({
   };
 
   const activeCode = profile?.student.maThe || lastScannedCode;
-  const tiniStudentUrl = activeCode ? buildMassCheckUrl(activeCode) : null;
+  // BUG-22: Chỉ ghép link TINI và tự chuyển hướng khi mã có định dạng hợp lệ (tránh mã rác)
+  const isValidStudentCode = Boolean(
+    activeCode && /^[a-zA-Z0-9._-]{2,32}$/.test(activeCode)
+  );
+  const tiniStudentUrl =
+    activeCode && isValidStudentCode ? buildMassCheckUrl(activeCode) : null;
 
   // Đếm ngược 5 giây để tự động chuyển sang trang kiểm tra đi lễ khi mã chưa có trong lớp
   useEffect(() => {

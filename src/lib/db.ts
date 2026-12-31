@@ -3,6 +3,7 @@ import path from "path";
 import { google } from "googleapis";
 import { readSiteSettingsSync } from "./site-settings";
 import { getDataFilePath } from "./data-dir";
+import { sanitizeSheetCell } from "./security";
 import type {
   AdminUser,
   CatechismAttendance,
@@ -15,10 +16,22 @@ export type StorageMode = "google-apps-script" | "google-sheets-api" | "local-de
 
 const LOCAL_DB_PATH = getDataFilePath("local-db.json");
 
-function getConfiguredAppsScriptUrl(): string {
+// BUG-17: Cache đọc ngắn (8 giây) cho Google Sheets để tránh gọi getAll liên tục ở mỗi request
+const DB_CACHE_TTL_MS = 8_000;
+let cachedDb: { data: DatabaseSnapshot; at: number } | null = null;
+
+export function invalidateDatabaseCache(): void {
+  cachedDb = null;
+}
+
+export function getConfiguredAppsScriptUrl(): string {
   const fromEnv = process.env.GOOGLE_APPS_SCRIPT_URL?.trim();
   if (fromEnv) return fromEnv;
   return readSiteSettingsSync().googleAppsScriptUrl.trim();
+}
+
+export function getAppsScriptSecret(): string {
+  return process.env.APPS_SCRIPT_SECRET?.trim() || "";
 }
 
 export function getStorageMode(): StorageMode {
@@ -63,6 +76,36 @@ function buildSeedData(): DatabaseSnapshot {
   const now = new Date();
   const twoDaysAgoDate = new Date(now.getTime() - 86400000 * 2);
   const twoDaysAgo = getVietnamDateString(twoDaysAgoDate);
+
+  const isProd = Boolean(process.env.VERCEL || process.env.NODE_ENV === "production");
+  const envAdminUser = process.env.ADMIN_DEFAULT_USERNAME?.trim();
+  const envAdminPass = process.env.ADMIN_DEFAULT_PASSWORD?.trim();
+
+  // BUG-11: Không tạo sẵn tài khoản yếu admin/admin123 hay glv1/123456 trên production
+  const admins: AdminUser[] = [];
+  if (envAdminUser && envAdminPass) {
+    admins.push({
+      username: envAdminUser,
+      password: envAdminPass,
+      fullName: "Quản trị Giáo Lý",
+      role: "admin",
+    });
+  } else if (!isProd) {
+    admins.push(
+      {
+        username: "admin",
+        password: process.env.ADMIN_DEFAULT_PASSWORD || "admin123",
+        fullName: "Quản trị Giáo Lý (Demo)",
+        role: "admin",
+      },
+      {
+        username: "glv1",
+        password: "123456",
+        fullName: "GLV Giuse Minh (Demo)",
+        role: "glv",
+      }
+    );
+  }
 
   return {
     students: [
@@ -141,20 +184,7 @@ function buildSeedData(): DatabaseSnapshot {
         nguoiNhap: "GLV Minh",
       },
     ],
-    admins: [
-      {
-        username: process.env.ADMIN_DEFAULT_USERNAME || "admin",
-        password: process.env.ADMIN_DEFAULT_PASSWORD || "admin123",
-        fullName: "Quản trị Giáo Lý",
-        role: "admin",
-      },
-      {
-        username: "glv1",
-        password: "123456",
-        fullName: "GLV Giuse Minh",
-        role: "glv",
-      },
-    ],
+    admins,
   };
 }
 
@@ -252,15 +282,6 @@ async function readGoogleSheetsApi(): Promise<DatabaseSnapshot> {
     role: ((r[3] || "glv").trim() as AdminUser["role"]),
   }));
 
-  if (admins.length === 0) {
-    admins.push({
-      username: process.env.ADMIN_DEFAULT_USERNAME || "admin",
-      password: process.env.ADMIN_DEFAULT_PASSWORD || "admin123",
-      fullName: "Quản trị Giáo Lý",
-      role: "admin",
-    });
-  }
-
   return {
     students,
     catechismAttendance,
@@ -270,9 +291,9 @@ async function readGoogleSheetsApi(): Promise<DatabaseSnapshot> {
 }
 
 // ======================================================
-// Google Apps Script Helper
+// Google Apps Script Helper (BUG-02: gửi kèm APPS_SCRIPT_SECRET)
 // ======================================================
-async function callAppsScript<T>(
+export async function callAppsScript<T>(
   action: string,
   payload?: Record<string, unknown>
 ): Promise<T> {
@@ -280,7 +301,11 @@ async function callAppsScript<T>(
   const res = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action, payload }),
+    body: JSON.stringify({
+      action,
+      payload,
+      secret: getAppsScriptSecret(),
+    }),
     cache: "no-store",
   });
   if (!res.ok) {
@@ -294,22 +319,64 @@ async function callAppsScript<T>(
 }
 
 // ======================================================
+// BUG-03: Lưu & Đọc cấu hình bền vững qua sheet CauHinh (khi kết nối Google Sheets)
+// ======================================================
+export async function readRemoteConfig<T>(key: string): Promise<T | null> {
+  const mode = getStorageMode();
+  if (mode !== "google-apps-script") return null;
+  try {
+    const raw = await callAppsScript<string | null>("getConfig", { key });
+    if (!raw) return null;
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+export async function writeRemoteConfig(
+  key: string,
+  value: unknown
+): Promise<boolean> {
+  const mode = getStorageMode();
+  if (mode !== "google-apps-script") return false;
+  try {
+    await callAppsScript("setConfig", { key, value: JSON.stringify(value) });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// ======================================================
 // Public Unified Database API
 // ======================================================
-export async function getDatabase(): Promise<DatabaseSnapshot> {
+export async function getDatabase(forceFresh = false): Promise<DatabaseSnapshot> {
   const mode = getStorageMode();
-  if (mode === "google-apps-script") {
-    return await callAppsScript<DatabaseSnapshot>("getAll");
+  if (mode === "local-demo") {
+    return await readLocalDb();
   }
-  if (mode === "google-sheets-api") {
-    return await readGoogleSheetsApi();
+
+  if (
+    !forceFresh &&
+    cachedDb &&
+    Date.now() - cachedDb.at < DB_CACHE_TTL_MS
+  ) {
+    return cachedDb.data;
   }
-  return await readLocalDb();
+
+  const data =
+    mode === "google-apps-script"
+      ? await callAppsScript<DatabaseSnapshot>("getAll")
+      : await readGoogleSheetsApi();
+
+  cachedDb = { data, at: Date.now() };
+  return data;
 }
 
 export async function addCatechismAttendance(
   record: CatechismAttendance
 ): Promise<CatechismAttendance> {
+  invalidateDatabaseCache();
   const mode = getStorageMode();
   if (mode === "google-apps-script") {
     await callAppsScript("addAttendance", { record });
@@ -324,14 +391,14 @@ export async function addCatechismAttendance(
       requestBody: {
         values: [
           [
-            record.id,
-            record.ngay,
-            record.gio,
-            record.maThe,
-            record.hoTen,
-            record.lop,
-            record.trangThai,
-            record.nguoiDiemDanh,
+            sanitizeSheetCell(record.id),
+            sanitizeSheetCell(record.ngay),
+            sanitizeSheetCell(record.gio),
+            sanitizeSheetCell(record.maThe),
+            sanitizeSheetCell(record.hoTen),
+            sanitizeSheetCell(record.lop),
+            sanitizeSheetCell(record.trangThai),
+            sanitizeSheetCell(record.nguoiDiemDanh),
           ],
         ],
       },
@@ -348,17 +415,22 @@ export async function addCatechismAttendanceBatch(
   records: CatechismAttendance[]
 ): Promise<number> {
   if (records.length === 0) return 0;
+  invalidateDatabaseCache();
   const mode = getStorageMode();
   if (mode === "google-apps-script") {
     try {
       await callAppsScript("addAttendanceBatch", { records });
       return records.length;
-    } catch {
-      // Fallback nếu người dùng chưa cập nhật Code.gs mới
-      for (const r of records) {
-        await callAppsScript("addAttendance", { record: r });
+    } catch (err) {
+      // BUG-16: Chỉ fallback sang ghi từng dòng khi lỗi do bản Code.gs cũ chưa có action addAttendanceBatch
+      const msg = err instanceof Error ? err.message : "";
+      if (msg.includes("Action không hợp lệ")) {
+        for (const r of records) {
+          await callAppsScript("addAttendance", { record: r });
+        }
+        return records.length;
       }
-      return records.length;
+      throw err;
     }
   }
   if (mode === "google-sheets-api") {
@@ -369,14 +441,14 @@ export async function addCatechismAttendanceBatch(
       valueInputOption: "USER_ENTERED",
       requestBody: {
         values: records.map((record) => [
-          record.id,
-          record.ngay,
-          record.gio,
-          record.maThe,
-          record.hoTen,
-          record.lop,
-          record.trangThai,
-          record.nguoiDiemDanh,
+          sanitizeSheetCell(record.id),
+          sanitizeSheetCell(record.ngay),
+          sanitizeSheetCell(record.gio),
+          sanitizeSheetCell(record.maThe),
+          sanitizeSheetCell(record.hoTen),
+          sanitizeSheetCell(record.lop),
+          sanitizeSheetCell(record.trangThai),
+          sanitizeSheetCell(record.nguoiDiemDanh),
         ]),
       },
     });
@@ -389,6 +461,7 @@ export async function addCatechismAttendanceBatch(
 }
 
 export async function addLessonScore(record: LessonScore): Promise<LessonScore> {
+  invalidateDatabaseCache();
   const mode = getStorageMode();
   if (mode === "google-apps-script") {
     await callAppsScript("addScore", { record });
@@ -403,15 +476,15 @@ export async function addLessonScore(record: LessonScore): Promise<LessonScore> 
       requestBody: {
         values: [
           [
-            record.id,
-            record.ngay,
-            record.maThe,
-            record.hoTen,
-            record.tenBaiHoc,
+            sanitizeSheetCell(record.id),
+            sanitizeSheetCell(record.ngay),
+            sanitizeSheetCell(record.maThe),
+            sanitizeSheetCell(record.hoTen),
+            sanitizeSheetCell(record.tenBaiHoc),
             record.diem,
-            record.ghiChu,
-            record.nguoiNhap,
-            record.hocKy || "HK1",
+            sanitizeSheetCell(record.ghiChu),
+            sanitizeSheetCell(record.nguoiNhap),
+            sanitizeSheetCell(record.hocKy || "HK1"),
           ],
         ],
       },
@@ -425,6 +498,7 @@ export async function addLessonScore(record: LessonScore): Promise<LessonScore> 
 }
 
 export async function addAdminUser(user: AdminUser): Promise<AdminUser> {
+  invalidateDatabaseCache();
   const mode = getStorageMode();
   if (mode === "google-apps-script") {
     await callAppsScript("addAdmin", { user });
@@ -437,7 +511,14 @@ export async function addAdminUser(user: AdminUser): Promise<AdminUser> {
       range: "Admin!A:D",
       valueInputOption: "USER_ENTERED",
       requestBody: {
-        values: [[user.username, user.password, user.fullName, user.role]],
+        values: [
+          [
+            sanitizeSheetCell(user.username),
+            user.password,
+            sanitizeSheetCell(user.fullName),
+            sanitizeSheetCell(user.role),
+          ],
+        ],
       },
     });
     return user;
@@ -452,6 +533,7 @@ export async function updateAdminUser(
   username: string,
   updates: { fullName?: string; password?: string; role?: AdminUser["role"] }
 ): Promise<AdminUser | null> {
+  invalidateDatabaseCache();
   const mode = getStorageMode();
   if (mode === "google-apps-script") {
     return await callAppsScript<AdminUser | null>("updateAdmin", {
@@ -484,10 +566,10 @@ export async function updateAdminUser(
       valueInputOption: "USER_ENTERED",
       requestBody: {
         values: db.admins.map((a) => [
-          a.username,
+          sanitizeSheetCell(a.username),
           a.password,
-          a.fullName,
-          a.role,
+          sanitizeSheetCell(a.fullName),
+          sanitizeSheetCell(a.role),
         ]),
       },
     });
@@ -510,6 +592,7 @@ export async function updateAdminUser(
 }
 
 export async function deleteAdminUser(username: string): Promise<boolean> {
+  invalidateDatabaseCache();
   const mode = getStorageMode();
   if (mode === "google-apps-script") {
     await callAppsScript("deleteAdmin", { username });
@@ -534,10 +617,10 @@ export async function deleteAdminUser(username: string): Promise<boolean> {
         valueInputOption: "USER_ENTERED",
         requestBody: {
           values: filtered.map((a) => [
-            a.username,
+            sanitizeSheetCell(a.username),
             a.password,
-            a.fullName,
-            a.role,
+            sanitizeSheetCell(a.fullName),
+            sanitizeSheetCell(a.role),
           ]),
         },
       });
@@ -568,6 +651,7 @@ export async function upsertStudents(students: Student[]): Promise<number> {
     .filter((s) => s.maThe && s.hoTen);
 
   if (cleaned.length === 0) return 0;
+  invalidateDatabaseCache();
 
   const mode = getStorageMode();
   if (mode === "google-apps-script") {
@@ -602,13 +686,13 @@ export async function upsertStudents(students: Student[]): Promise<number> {
         valueInputOption: "USER_ENTERED",
         requestBody: {
           values: merged.map((s) => [
-            s.maThe,
-            s.tenThanh,
-            s.hoTen,
-            s.ngaySinh || "",
-            s.gioiTinh || "",
-            s.lop,
-            s.sdtPhuHuynh,
+            sanitizeSheetCell(s.maThe),
+            sanitizeSheetCell(s.tenThanh),
+            sanitizeSheetCell(s.hoTen),
+            sanitizeSheetCell(s.ngaySinh || ""),
+            sanitizeSheetCell(s.gioiTinh || ""),
+            sanitizeSheetCell(s.lop),
+            sanitizeSheetCell(s.sdtPhuHuynh),
           ]),
         },
       });

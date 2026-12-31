@@ -42,6 +42,7 @@ interface PendingAttendanceItem {
   hoTen: string;
   lop: string;
   trangThai: AttendanceStatus;
+  ngay: string; // YYYY-MM-DD (BUG-06: lưu ngày quét để đồng bộ không bị sai ngày)
   gio: string;
 }
 
@@ -107,6 +108,7 @@ export default function AdminPortal() {
   const [studentsCache, setStudentsCache] = useState<Student[]>([]);
   const [todaySyncedCodes, setTodaySyncedCodes] = useState<string[]>([]);
   const [pendingQueue, setPendingQueue] = useState<PendingAttendanceItem[]>([]);
+  const pendingQueueRef = useRef<PendingAttendanceItem[]>([]);
   const [showQueueDrawer, setShowQueueDrawer] = useState(false);
   const [syncingQueue, setSyncingQueue] = useState(false);
   const [leftToast, setLeftToast] = useState<{
@@ -255,7 +257,10 @@ export default function AdminPortal() {
         const rawQueue = window.localStorage.getItem(PENDING_QUEUE_STORAGE_KEY);
         if (rawQueue) {
           const parsed = JSON.parse(rawQueue);
-          if (Array.isArray(parsed)) setPendingQueue(parsed);
+          if (Array.isArray(parsed)) {
+            pendingQueueRef.current = parsed;
+            setPendingQueue(parsed);
+          }
         }
         const rawStudents = window.localStorage.getItem(
           STUDENTS_CACHE_STORAGE_KEY
@@ -279,14 +284,21 @@ export default function AdminPortal() {
     }
   }, []);
 
-  const persistPendingQueue = (next: PendingAttendanceItem[]) => {
-    setPendingQueue(next);
-    if (typeof window !== "undefined") {
-      window.localStorage.setItem(
-        PENDING_QUEUE_STORAGE_KEY,
-        JSON.stringify(next)
-      );
-    }
+  // BUG-23: Dùng functional update + ref để 2 lần quét sát nhau không bao giờ bị mất lượt
+  const updatePendingQueue = (
+    updater: (prev: PendingAttendanceItem[]) => PendingAttendanceItem[]
+  ) => {
+    setPendingQueue((prev) => {
+      const next = updater(prev);
+      pendingQueueRef.current = next;
+      if (typeof window !== "undefined") {
+        window.localStorage.setItem(
+          PENDING_QUEUE_STORAGE_KEY,
+          JSON.stringify(next)
+        );
+      }
+      return next;
+    });
   };
 
   // Đóng dropdown menu & dropdown thông báo khi click ra ngoài hoặc bấm ESC
@@ -331,7 +343,9 @@ export default function AdminPortal() {
       setAttendanceList(recs);
       setTodayCount(data.todayCount || 0);
       setTotalStudents(data.totalStudents || 0);
-      if (data.today) {
+      if (Array.isArray(data.todayCodes)) {
+        setTodaySyncedCodes(data.todayCodes as string[]);
+      } else if (data.today) {
         setTodaySyncedCodes(
           recs
             .filter((r) => r.ngay === data.today)
@@ -459,6 +473,19 @@ export default function AdminPortal() {
     setFeedback(null);
   };
 
+  const getNowDateYYYYMMDD = () => {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Ho_Chi_Minh",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(new Date());
+    const y = parts.find((p) => p.type === "year")?.value ?? "2026";
+    const m = parts.find((p) => p.type === "month")?.value ?? "01";
+    const d = parts.find((p) => p.type === "day")?.value ?? "01";
+    return `${y}-${m}-${d}`;
+  };
+
   const getNowTimeHHmmss = () =>
     new Intl.DateTimeFormat("vi-VN", {
       timeZone: "Asia/Ho_Chi_Minh",
@@ -534,8 +561,11 @@ export default function AdminPortal() {
       showScanToast("warning", fullDisplay, "Đã điểm danh hôm nay rồi");
       return;
     }
-    const existsInQueue = pendingQueue.find(
-      (q) => q.maThe.trim().toUpperCase() === upper
+    const todayStr = getNowDateYYYYMMDD();
+    const existsInQueue = pendingQueueRef.current.find(
+      (q) =>
+        q.maThe.trim().toUpperCase() === upper &&
+        (q.ngay || todayStr) === todayStr
     );
     if (existsInQueue) {
       vibrateScan("warn");
@@ -553,10 +583,10 @@ export default function AdminPortal() {
       hoTen: fullDisplay,
       lop: student.lop,
       trangThai: status,
+      ngay: todayStr,
       gio: getNowTimeHHmmss(),
     };
-    const next = [newItem, ...pendingQueue];
-    persistPendingQueue(next);
+    updatePendingQueue((prev) => [newItem, ...prev]);
     vibrateScan("ok");
     showScanToast("success", fullDisplay, `Đã điểm danh • ${status}`);
   };
@@ -616,11 +646,12 @@ export default function AdminPortal() {
   };
 
   const handleRemoveQueuedItem = (localId: string) => {
-    persistPendingQueue(pendingQueue.filter((q) => q.localId !== localId));
+    updatePendingQueue((prev) => prev.filter((q) => q.localId !== localId));
   };
 
   const handleSyncAllPending = async () => {
-    if (pendingQueue.length === 0 || syncingQueue) return;
+    const snapshot = pendingQueueRef.current;
+    if (snapshot.length === 0 || syncingQueue) return;
     setSyncingQueue(true);
     setFeedback(null);
     try {
@@ -628,9 +659,10 @@ export default function AdminPortal() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          records: pendingQueue.map((q) => ({
+          records: snapshot.map((q) => ({
             maThe: q.maThe,
             trangThai: q.trangThai,
+            ngay: q.ngay || getNowDateYYYYMMDD(),
             gio: q.gio,
           })),
         }),
@@ -643,7 +675,8 @@ export default function AdminPortal() {
         });
         return;
       }
-      persistPendingQueue([]);
+      const syncedIds = new Set(snapshot.map((s) => s.localId));
+      updatePendingQueue((prev) => prev.filter((q) => !syncedIds.has(q.localId)));
       setShowQueueDrawer(false);
       setFeedback({
         type: "success",
@@ -1753,7 +1786,8 @@ export default function AdminPortal() {
                       </div>
                       <div className="text-[11px] text-slate-500">
                         {item.maThe}
-                        {item.lop ? ` • ${item.lop}` : ""} • {item.gio}
+                        {item.lop ? ` • ${item.lop}` : ""}
+                        {item.ngay ? ` • ${item.ngay}` : ""} • {item.gio}
                       </div>
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
@@ -1785,7 +1819,7 @@ export default function AdminPortal() {
                 <button
                   type="button"
                   onClick={() => {
-                    persistPendingQueue([]);
+                    updatePendingQueue(() => []);
                     setShowQueueDrawer(false);
                   }}
                   disabled={syncingQueue}

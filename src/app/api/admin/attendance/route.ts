@@ -7,8 +7,12 @@ import {
   getVietnamDateString,
   getVietnamTimeString,
 } from "@/lib/db";
-import { getTodayAttendanceGate } from "@/lib/attendance-schedule";
+import {
+  getAttendanceGateForDate,
+  getTodayAttendanceGate,
+} from "@/lib/attendance-schedule";
 import { normalizeStudentCode } from "@/lib/student-code";
+import { safeParseJson } from "@/lib/security";
 import type { AttendanceStatus, CatechismAttendance } from "@/types";
 
 const ALLOWED_STATUSES: AttendanceStatus[] = [
@@ -16,6 +20,9 @@ const ALLOWED_STATUSES: AttendanceStatus[] = [
   "Có phép",
   "Không phép",
 ];
+
+const TIME_REGEX = /^([01]\d|2[0-3]):([0-5]\d)(:[0-5]\d)?$/;
+const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 
 export async function GET() {
   const session = await getAdminSession();
@@ -29,10 +36,17 @@ export async function GET() {
     ]);
     const today = getVietnamDateString();
     const todayList = db.catechismAttendance.filter((a) => a.ngay === today);
+
+    // BUG-05: Sắp xếp mới nhất lên đầu trước khi slice (tránh lấy 50 dòng cũ nhất trên Google Sheets)
+    const sorted = [...db.catechismAttendance].sort((a, b) =>
+      `${b.ngay} ${b.gio} ${b.id}`.localeCompare(`${a.ngay} ${a.gio} ${a.id}`)
+    );
+
     return NextResponse.json({
       today,
       gate,
-      records: db.catechismAttendance.slice(0, 50),
+      records: sorted.slice(0, 50),
+      todayCodes: todayList.map((a) => a.maThe.trim().toUpperCase()),
       todayCount: todayList.length,
       totalStudents: db.students.length,
     });
@@ -51,34 +65,28 @@ export async function POST(request: Request) {
   }
 
   try {
-    // Kiểm tra hôm nay có thuộc 2 ngày học giáo lý và không phải ngày nghỉ không
-    const gate = await getTodayAttendanceGate();
-    if (!gate.allowed) {
-      return NextResponse.json(
-        {
-          error:
-            gate.reason ||
-            "Chức năng điểm danh đang tạm khóa ngoài ngày học giáo lý.",
-          gate,
-        },
-        { status: 403 }
-      );
-    }
-
-    const body = (await request.json()) as {
+    const body = await safeParseJson<{
       maThe?: string;
       trangThai?: AttendanceStatus;
       records?: Array<{
         maThe: string;
         trangThai: AttendanceStatus;
+        ngay?: string;
         gio?: string;
       }>;
-    };
+    }>(request);
 
-    const db = await getDatabase();
+    if (!body) {
+      return NextResponse.json(
+        { error: "Dữ liệu JSON không hợp lệ." },
+        { status: 400 }
+      );
+    }
+
+    const db = await getDatabase(true);
     const today = getVietnamDateString();
 
-    // Hỗ trợ đồng bộ hàng loạt từ hàng đợi tạm trên trình duyệt
+    // Hỗ trợ đồng bộ hàng loạt từ hàng đợi tạm trên trình duyệt (BUG-06 + BUG-14)
     if (Array.isArray(body.records)) {
       if (body.records.length === 0) {
         return NextResponse.json(
@@ -87,10 +95,45 @@ export async function POST(request: Request) {
         );
       }
 
-      const existingTodaySet = new Set(
-        db.catechismAttendance
-          .filter((a) => a.ngay === today)
-          .map((a) => a.maThe.trim().toUpperCase())
+      // Kiểm tra định dạng giờ/ngày trước khi ghi (BUG-14)
+      for (const item of body.records) {
+        if (item.gio !== undefined && item.gio !== "" && !TIME_REGEX.test(String(item.gio).trim())) {
+          return NextResponse.json(
+            { error: "Định dạng giờ không hợp lệ (yêu cầu HH:mm hoặc HH:mm:ss)." },
+            { status: 400 }
+          );
+        }
+        if (item.ngay !== undefined && item.ngay !== "" && !DATE_REGEX.test(String(item.ngay).trim())) {
+          return NextResponse.json(
+            { error: "Định dạng ngày không hợp lệ (yêu cầu YYYY-MM-DD)." },
+            { status: 400 }
+          );
+        }
+      }
+
+      // Kiểm tra lịch học cho từng ngày quét (BUG-06: quét Chúa Nhật đồng bộ Thứ Hai vẫn hợp lệ!)
+      const distinctDates = Array.from(
+        new Set(body.records.map((r) => (r.ngay?.trim() || today)))
+      );
+      for (const d of distinctDates) {
+        const gateForDate = await getAttendanceGateForDate(d);
+        if (!gateForDate.allowed) {
+          return NextResponse.json(
+            {
+              error:
+                gateForDate.reason ||
+                `Ngày ${d} không thuộc lịch điểm danh giáo lý.`,
+              gate: gateForDate,
+            },
+            { status: 403 }
+          );
+        }
+      }
+
+      const existingKeySet = new Set(
+        db.catechismAttendance.map(
+          (a) => `${a.ngay}|${a.maThe.trim().toUpperCase()}`
+        )
       );
 
       let duplicateCount = 0;
@@ -107,8 +150,9 @@ export async function POST(request: Request) {
           notFoundCodes.push(code);
           continue;
         }
-        const key = student.maThe.trim().toUpperCase();
-        if (existingTodaySet.has(key)) {
+        const recordDate = item.ngay?.trim() || today;
+        const dedupKey = `${recordDate}|${student.maThe.trim().toUpperCase()}`;
+        if (existingKeySet.has(dedupKey)) {
           duplicateCount += 1;
           continue;
         }
@@ -118,10 +162,18 @@ export async function POST(request: Request) {
           ? (item.trangThai as AttendanceStatus)
           : "Có mặt";
 
+        const rawTime = item.gio?.trim();
+        const safeTime =
+          rawTime && TIME_REGEX.test(rawTime)
+            ? rawTime.length === 5
+              ? `${rawTime}:00`
+              : rawTime
+            : getVietnamTimeString();
+
         const record: CatechismAttendance = {
           id: `DD-${Date.now()}-${newRecords.length}`,
-          ngay: today,
-          gio: item.gio?.trim() || getVietnamTimeString(),
+          ngay: recordDate,
+          gio: safeTime,
           maThe: student.maThe,
           hoTen: `${student.tenThanh ? `${student.tenThanh} ` : ""}${student.hoTen}`,
           lop: student.lop,
@@ -130,7 +182,7 @@ export async function POST(request: Request) {
         };
 
         newRecords.push(record);
-        existingTodaySet.add(key);
+        existingKeySet.add(dedupKey);
       }
 
       const syncedCount = await addCatechismAttendanceBatch(newRecords);
@@ -150,6 +202,20 @@ export async function POST(request: Request) {
       });
     }
 
+    // Điểm danh đơn lẻ trực tiếp hôm nay -> kiểm tra lịch học hôm nay
+    const gate = await getTodayAttendanceGate();
+    if (!gate.allowed) {
+      return NextResponse.json(
+        {
+          error:
+            gate.reason ||
+            "Chức năng điểm danh đang tạm khóa ngoài ngày học giáo lý.",
+          gate,
+        },
+        { status: 403 }
+      );
+    }
+
     const maThe = normalizeStudentCode(body.maThe || "");
     const trangThai: AttendanceStatus = ALLOWED_STATUSES.includes(
       body.trangThai as AttendanceStatus
@@ -167,7 +233,9 @@ export async function POST(request: Request) {
 
     if (!student) {
       return NextResponse.json(
-        { error: `Không tìm thấy thiếu nhi có mã "${maThe}" trong Google Trang tính.` },
+        {
+          error: `Không tìm thấy thiếu nhi có mã "${maThe}" trong Google Trang tính.`,
+        },
         { status: 404 }
       );
     }

@@ -1,11 +1,12 @@
 import { NextResponse } from "next/server";
-import { getAdminSession } from "@/lib/auth";
+import { getAdminSession, hashPassword } from "@/lib/auth";
 import {
   addAdminUser,
   deleteAdminUser,
   getDatabase,
   updateAdminUser,
 } from "@/lib/db";
+import { safeParseJson } from "@/lib/security";
 import type { AdminUser } from "@/types";
 
 async function requireSuperAdmin() {
@@ -53,16 +54,22 @@ export async function POST(request: Request) {
   if (error) return error;
 
   try {
-    const body = (await request.json()) as {
+    const body = await safeParseJson<{
       username?: string;
       password?: string;
       fullName?: string;
       role?: AdminUser["role"];
-    };
+    }>(request);
+    if (!body) {
+      return NextResponse.json(
+        { error: "Dữ liệu JSON không hợp lệ." },
+        { status: 400 }
+      );
+    }
 
-    const username = (body.username || "").trim();
-    const password = (body.password || "").trim();
-    const fullName = (body.fullName || "").trim();
+    const username = String(body.username || "").trim();
+    const password = String(body.password || "").trim();
+    const fullName = String(body.fullName || "").trim();
     const role: AdminUser["role"] = body.role === "admin" ? "admin" : "glv";
 
     if (!username || !password || !fullName) {
@@ -82,14 +89,14 @@ export async function POST(request: Request) {
       );
     }
 
-    if (password.length < 4) {
+    if (password.length < 6) {
       return NextResponse.json(
-        { error: "Mật khẩu phải có ít nhất 4 ký tự." },
+        { error: "Mật khẩu phải có ít nhất 6 ký tự." },
         { status: 400 }
       );
     }
 
-    const db = await getDatabase();
+    const db = await getDatabase(true);
     const exists = db.admins.some(
       (a) => a.username.toLowerCase() === username.toLowerCase()
     );
@@ -100,7 +107,13 @@ export async function POST(request: Request) {
       );
     }
 
-    const newUser: AdminUser = { username, password, fullName, role };
+    // BUG-11: Băm mật khẩu bằng scrypt trước khi lưu
+    const newUser: AdminUser = {
+      username,
+      password: hashPassword(password),
+      fullName,
+      role,
+    };
     await addAdminUser(newUser);
 
     return NextResponse.json({
@@ -120,16 +133,32 @@ export async function PUT(request: Request) {
   if (error || !session) return error!;
 
   try {
-    const body = (await request.json()) as {
+    const body = await safeParseJson<{
       username?: string;
       password?: string;
       fullName?: string;
       role?: AdminUser["role"];
-    };
-    const username = (body.username || "").trim();
+    }>(request);
+    if (!body) {
+      return NextResponse.json(
+        { error: "Dữ liệu JSON không hợp lệ." },
+        { status: 400 }
+      );
+    }
+
+    const username = String(body.username || "").trim();
     if (!username) {
       return NextResponse.json(
         { error: "Thiếu tên đăng nhập cần cập nhật." },
+        { status: 400 }
+      );
+    }
+
+    const rawPassword =
+      typeof body.password === "string" ? body.password.trim() : "";
+    if (rawPassword && rawPassword.length < 6) {
+      return NextResponse.json(
+        { error: "Mật khẩu mới phải có ít nhất 6 ký tự." },
         { status: 400 }
       );
     }
@@ -147,8 +176,13 @@ export async function PUT(request: Request) {
 
     const updated = await updateAdminUser(username, {
       fullName: body.fullName,
-      password: body.password,
-      role: body.role === "admin" ? "admin" : body.role === "glv" ? "glv" : undefined,
+      password: rawPassword ? hashPassword(rawPassword) : undefined,
+      role:
+        body.role === "admin"
+          ? "admin"
+          : body.role === "glv"
+          ? "glv"
+          : undefined,
     });
 
     if (!updated) {

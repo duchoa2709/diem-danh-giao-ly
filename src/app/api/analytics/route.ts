@@ -8,6 +8,7 @@ import {
   type AnalyticsEventType,
 } from "@/lib/analytics";
 import { getVietnamDateString } from "@/lib/db";
+import { checkRateLimit, getClientIp, safeParseJson } from "@/lib/security";
 
 const VALID_TYPES = new Set<AnalyticsEventType>([
   "parent_visit",
@@ -18,10 +19,23 @@ const VALID_TYPES = new Set<AnalyticsEventType>([
 
 export async function POST(request: Request) {
   try {
-    const body = (await request.json()) as { type?: AnalyticsEventType };
-    const type = body.type;
+    // BUG-19: Giới hạn chống spam thống kê (tối đa 12 sự kiện / phút / IP)
+    const ip = getClientIp(request);
+    const limit = checkRateLimit(`analytics:${ip}`, 12, 60 * 1000);
+    if (!limit.allowed) {
+      return NextResponse.json(
+        { error: "Quá nhiều yêu cầu thống kê." },
+        { status: 429 }
+      );
+    }
+
+    const body = await safeParseJson<{ type?: AnalyticsEventType }>(request);
+    const type = body?.type;
     if (!type || !VALID_TYPES.has(type)) {
-      return NextResponse.json({ error: "Loại sự kiện không hợp lệ." }, { status: 400 });
+      return NextResponse.json(
+        { error: "Loại sự kiện không hợp lệ." },
+        { status: 400 }
+      );
     }
 
     const ua = request.headers.get("user-agent") || "";

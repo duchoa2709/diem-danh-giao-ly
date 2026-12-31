@@ -77,58 +77,66 @@ export async function writeAnalytics(data: AnalyticsData): Promise<void> {
   await fs.writeFile(ANALYTICS_PATH, JSON.stringify(data, null, 2), "utf8");
 }
 
+// BUG-19: Tuần tự hóa việc ghi file analytics để tránh tranh chấp (race condition) khi nhiều người truy cập cùng lúc
+let analyticsWriteChain: Promise<void> = Promise.resolve();
+
 export async function recordAnalyticsEvent(
   type: AnalyticsEventType,
   device: "mobile" | "desktop"
 ): Promise<void> {
-  const data = await readAnalytics();
-  const today = getVietnamDateString();
-  const time = getVietnamTimeString();
+  analyticsWriteChain = analyticsWriteChain
+    .catch(() => {})
+    .then(async () => {
+      const data = await readAnalytics();
+      const today = getVietnamDateString();
+      const time = getVietnamTimeString();
 
-  if (!data.daily[today]) {
-    data.daily[today] = {
-      date: today,
-      visits: 0,
-      parentVisits: 0,
-      adminVisits: 0,
-      scans: 0,
-      massChecks: 0,
-    };
-  }
+      if (!data.daily[today]) {
+        data.daily[today] = {
+          date: today,
+          visits: 0,
+          parentVisits: 0,
+          adminVisits: 0,
+          scans: 0,
+          massChecks: 0,
+        };
+      }
 
-  const day = data.daily[today];
-  if (type === "parent_visit" || type === "admin_visit") {
-    data.totalVisits += 1;
-    day.visits += 1;
-    if (type === "parent_visit") day.parentVisits += 1;
-    if (type === "admin_visit") day.adminVisits += 1;
-    if (device === "mobile") data.mobileVisits += 1;
-    else data.desktopVisits += 1;
-  } else if (type === "qr_scan") {
-    data.totalScans += 1;
-    day.scans += 1;
-  } else if (type === "mass_check") {
-    data.totalMassChecks += 1;
-    day.massChecks += 1;
-  }
+      const day = data.daily[today];
+      if (type === "parent_visit" || type === "admin_visit") {
+        data.totalVisits += 1;
+        day.visits += 1;
+        if (type === "parent_visit") day.parentVisits += 1;
+        if (type === "admin_visit") day.adminVisits += 1;
+        if (device === "mobile") data.mobileVisits += 1;
+        else data.desktopVisits += 1;
+      } else if (type === "qr_scan") {
+        data.totalScans += 1;
+        day.scans += 1;
+      } else if (type === "mass_check") {
+        data.totalMassChecks += 1;
+        day.massChecks += 1;
+      }
 
-  data.recentEvents.unshift({
-    at: `${today} ${time}`,
-    type,
-    device,
-  });
-  data.recentEvents = data.recentEvents.slice(0, 30);
+      data.recentEvents.unshift({
+        at: `${today} ${time}`,
+        type,
+        device,
+      });
+      data.recentEvents = data.recentEvents.slice(0, 30);
 
-  // Giữ tối đa 90 ngày gần nhất để file luôn nhẹ
-  const sortedDates = Object.keys(data.daily).sort();
-  if (sortedDates.length > 90) {
-    const toRemove = sortedDates.slice(0, sortedDates.length - 90);
-    for (const d of toRemove) {
-      delete data.daily[d];
-    }
-  }
+      // Giữ tối đa 90 ngày gần nhất để file luôn nhẹ
+      const sortedDates = Object.keys(data.daily).sort();
+      if (sortedDates.length > 90) {
+        const toRemove = sortedDates.slice(0, sortedDates.length - 90);
+        for (const d of toRemove) {
+          delete data.daily[d];
+        }
+      }
 
-  await writeAnalytics(data);
+      await writeAnalytics(data);
+    });
+  await analyticsWriteChain;
 }
 
 export async function resetAnalytics(): Promise<AnalyticsData> {

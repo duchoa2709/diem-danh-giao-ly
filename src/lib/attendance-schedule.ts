@@ -1,7 +1,7 @@
 import fs from "fs/promises";
 import path from "path";
 import type { AttendanceScheduleConfig, HolidayEntry } from "@/types";
-import { getVietnamDateString } from "./db";
+import { getVietnamDateString, readRemoteConfig, writeRemoteConfig } from "./db";
 import { getDataFilePath } from "./data-dir";
 
 const SCHEDULE_PATH = getDataFilePath("attendance-schedule.json");
@@ -24,7 +24,28 @@ export function getDefaultAttendanceSchedule(): AttendanceScheduleConfig {
   };
 }
 
+let remoteScheduleCache: { data: AttendanceScheduleConfig; at: number } | null =
+  null;
+
 export async function readAttendanceSchedule(): Promise<AttendanceScheduleConfig> {
+  // BUG-03: Ưu tiên đọc từ sheet CauHinh trên Google Sheets khi đã kết nối
+  if (remoteScheduleCache && Date.now() - remoteScheduleCache.at < 15_000) {
+    return remoteScheduleCache.data;
+  }
+  const remote = await readRemoteConfig<Partial<AttendanceScheduleConfig>>(
+    "attendance_schedule"
+  );
+  if (remote && Array.isArray(remote.allowedWeekdays)) {
+    const normalized: AttendanceScheduleConfig = {
+      allowedWeekdays: remote.allowedWeekdays.filter(
+        (d) => typeof d === "number" && d >= 0 && d <= 6
+      ),
+      holidays: Array.isArray(remote.holidays) ? remote.holidays : [],
+    };
+    remoteScheduleCache = { data: normalized, at: Date.now() };
+    return normalized;
+  }
+
   try {
     const raw = await fs.readFile(SCHEDULE_PATH, "utf8");
     const parsed = JSON.parse(raw) as Partial<AttendanceScheduleConfig>;
@@ -50,8 +71,14 @@ export async function readAttendanceSchedule(): Promise<AttendanceScheduleConfig
 export async function writeAttendanceSchedule(
   config: AttendanceScheduleConfig
 ): Promise<void> {
-  await fs.mkdir(path.dirname(SCHEDULE_PATH), { recursive: true });
-  await fs.writeFile(SCHEDULE_PATH, JSON.stringify(config, null, 2), "utf8");
+  remoteScheduleCache = { data: config, at: Date.now() };
+  try {
+    await fs.mkdir(path.dirname(SCHEDULE_PATH), { recursive: true });
+    await fs.writeFile(SCHEDULE_PATH, JSON.stringify(config, null, 2), "utf8");
+  } catch {
+    // ignore read-only fs
+  }
+  await writeRemoteConfig("attendance_schedule", config);
 }
 
 export function getWeekdayOfDateString(yyyyMmDd: string): number {
@@ -69,54 +96,63 @@ export interface AttendanceGateStatus {
   reason?: string;
 }
 
-export async function getTodayAttendanceGate(): Promise<AttendanceGateStatus> {
+/**
+ * BUG-06: Kiểm tra lịch học & lịch nghỉ cho BẤT KỲ ngày nào (YYYY-MM-DD),
+ * dùng chung cho cả điểm danh trực tiếp hôm nay lẫn đồng bộ hàng chờ offline quét từ ngày học trước.
+ */
+export async function getAttendanceGateForDate(
+  dateStr: string
+): Promise<AttendanceGateStatus> {
   const config = await readAttendanceSchedule();
-  const today = getVietnamDateString();
-  const todayWeekday = getWeekdayOfDateString(today);
-  const todayWeekdayLabel = WEEKDAY_LABELS[todayWeekday] || "";
+  const targetWeekday = getWeekdayOfDateString(dateStr);
+  const weekdayLabel = WEEKDAY_LABELS[targetWeekday] || "";
   const allowedWeekdayLabels = config.allowedWeekdays.map(
     (d) => WEEKDAY_LABELS[d] || ""
   );
 
   const holiday =
-    config.holidays.find((h) => h.date.trim() === today) || null;
+    config.holidays.find((h) => h.date.trim() === dateStr) || null;
 
   if (holiday) {
     return {
       allowed: false,
-      today,
-      todayWeekday,
-      todayWeekdayLabel,
+      today: dateStr,
+      todayWeekday: targetWeekday,
+      todayWeekdayLabel: weekdayLabel,
       allowedWeekdayLabels,
       holiday,
-      reason: `Hôm nay (${todayWeekdayLabel}, ${today}) có lịch nghỉ: ${
+      reason: `Ngày ${weekdayLabel} (${dateStr}) có lịch nghỉ: ${
         holiday.reason || "Nghỉ học giáo lý"
       }.`,
     };
   }
 
-  if (!config.allowedWeekdays.includes(todayWeekday)) {
+  if (!config.allowedWeekdays.includes(targetWeekday)) {
     const daysText =
       allowedWeekdayLabels.length > 0
         ? allowedWeekdayLabels.join(" và ")
         : "chưa cấu hình";
     return {
       allowed: false,
-      today,
-      todayWeekday,
-      todayWeekdayLabel,
+      today: dateStr,
+      todayWeekday: targetWeekday,
+      todayWeekdayLabel: weekdayLabel,
       allowedWeekdayLabels,
       holiday: null,
-      reason: `Tạm khóa điểm danh: Hôm nay là ${todayWeekdayLabel}, không thuộc lịch học giáo lý (${daysText}).`,
+      reason: `Tạm khóa điểm danh: ${weekdayLabel} (${dateStr}) không thuộc lịch học giáo lý (${daysText}).`,
     };
   }
 
   return {
     allowed: true,
-    today,
-    todayWeekday,
-    todayWeekdayLabel,
+    today: dateStr,
+    todayWeekday: targetWeekday,
+    todayWeekdayLabel: weekdayLabel,
     allowedWeekdayLabels,
     holiday: null,
   };
+}
+
+export async function getTodayAttendanceGate(): Promise<AttendanceGateStatus> {
+  return await getAttendanceGateForDate(getVietnamDateString());
 }

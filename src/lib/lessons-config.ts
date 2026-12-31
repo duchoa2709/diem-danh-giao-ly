@@ -2,6 +2,7 @@ import fs from "fs/promises";
 import path from "path";
 import type { LessonItem } from "@/types";
 import { getDataFilePath } from "./data-dir";
+import { readRemoteConfig, writeRemoteConfig } from "./db";
 
 const LESSONS_PATH = getDataFilePath("lessons-config.json");
 
@@ -17,7 +18,19 @@ export function getDefaultLessons(): LessonItem[] {
   ];
 }
 
+let remoteLessonsCache: { data: LessonItem[]; at: number } | null = null;
+
 export async function readLessons(): Promise<LessonItem[]> {
+  // BUG-03: Ưu tiên đọc từ sheet CauHinh trên Google Sheets
+  if (remoteLessonsCache && Date.now() - remoteLessonsCache.at < 15_000) {
+    return remoteLessonsCache.data;
+  }
+  const remote = await readRemoteConfig<LessonItem[]>("lessons");
+  if (Array.isArray(remote)) {
+    remoteLessonsCache = { data: remote, at: Date.now() };
+    return remote;
+  }
+
   try {
     const raw = await fs.readFile(LESSONS_PATH, "utf8");
     const parsed = JSON.parse(raw);
@@ -43,6 +56,12 @@ export async function readLessons(): Promise<LessonItem[]> {
 }
 
 export async function writeLessons(lessons: LessonItem[]): Promise<void> {
-  await fs.mkdir(path.dirname(LESSONS_PATH), { recursive: true });
-  await fs.writeFile(LESSONS_PATH, JSON.stringify(lessons, null, 2), "utf8");
+  remoteLessonsCache = { data: lessons, at: Date.now() };
+  try {
+    await fs.mkdir(path.dirname(LESSONS_PATH), { recursive: true });
+    await fs.writeFile(LESSONS_PATH, JSON.stringify(lessons, null, 2), "utf8");
+  } catch {
+    // ignore read-only fs
+  }
+  await writeRemoteConfig("lessons", lessons);
 }

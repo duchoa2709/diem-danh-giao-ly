@@ -5,6 +5,7 @@ import {
   readAttendanceSchedule,
   writeAttendanceSchedule,
 } from "@/lib/attendance-schedule";
+import { safeParseJson } from "@/lib/security";
 
 export async function GET() {
   const session = await getAdminSession();
@@ -123,12 +124,18 @@ export async function PATCH(request: Request) {
   }
 
   try {
-    const body = (await request.json()) as {
+    const body = await safeParseJson<{
       id?: string;
       date?: string;
       reason?: string;
-    };
-    const id = (body.id || "").trim();
+    }>(request);
+    if (!body) {
+      return NextResponse.json(
+        { error: "Dữ liệu JSON không hợp lệ." },
+        { status: 400 }
+      );
+    }
+    const id = String(body.id || "").trim();
     if (!id) {
       return NextResponse.json({ error: "Thiếu ID lịch nghỉ." }, { status: 400 });
     }
@@ -142,10 +149,19 @@ export async function PATCH(request: Request) {
       );
     }
 
-    const nextDate = body.date?.trim() || config.holidays[idx].date;
+    const nextDate =
+      body.date !== undefined ? String(body.date).trim() : config.holidays[idx].date;
+    // BUG-15: Kiểm tra định dạng YYYY-MM-DD khi PATCH giống như POST
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) {
+      return NextResponse.json(
+        { error: "Ngày nghỉ không đúng định dạng YYYY-MM-DD." },
+        { status: 400 }
+      );
+    }
+
     const nextReason =
       body.reason !== undefined
-        ? body.reason.trim() || "Nghỉ học giáo lý"
+        ? String(body.reason).trim() || "Nghỉ học giáo lý"
         : config.holidays[idx].reason;
 
     config.holidays[idx] = { id, date: nextDate, reason: nextReason };

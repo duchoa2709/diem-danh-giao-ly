@@ -843,6 +843,72 @@ function doPost(e) {
         }
         return jsonResponse({ ok: true, data: { count: batch.length } });
       }
+      if (action === "upsertAttendance") {
+        var recUp = payload.record || {};
+        var attSheetUp = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("DiemDanhGiaoLy");
+        attSheetUp.getRange("B:D").setNumberFormat("@");
+        var tzUp = SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone() || "Asia/Ho_Chi_Minh";
+        var attRowsUp = readRows(attSheetUp);
+        var targetDateUp = String(recUp.ngay || "").trim();
+        var targetCodeUp = String(recUp.maThe || "").trim().toUpperCase();
+        var foundAttIdx = -1;
+        for (var ai = 0; ai < attRowsUp.length; ai++) {
+          var rowDate = formatCellDate(attRowsUp[ai][1], tzUp);
+          var rowCode = String(attRowsUp[ai][3] || "").trim().toUpperCase();
+          if (rowDate === targetDateUp && rowCode === targetCodeUp) {
+            foundAttIdx = ai;
+            break;
+          }
+        }
+        if (foundAttIdx >= 0) {
+          var nextAttRow = [
+            attRowsUp[foundAttIdx][0],
+            sanitizeCell(targetDateUp),
+            sanitizeCell(recUp.gio || formatCellTime(attRowsUp[foundAttIdx][2], tzUp)),
+            sanitizeCell(recUp.maThe),
+            sanitizeCell(recUp.hoTen),
+            sanitizeCell(recUp.lop),
+            sanitizeCell(recUp.trangThai),
+            sanitizeCell(recUp.nguoiDiemDanh),
+          ];
+          attSheetUp.getRange(foundAttIdx + 2, 1, 1, 8).setValues([nextAttRow]);
+          styleDataSheetRows_(attSheetUp, getSchemaByName_("DiemDanhGiaoLy"), foundAttIdx + 2, 1);
+          recUp.id = String(nextAttRow[0]);
+        } else {
+          attSheetUp.appendRow([
+            sanitizeCell(recUp.id),
+            sanitizeCell(targetDateUp),
+            sanitizeCell(recUp.gio),
+            sanitizeCell(recUp.maThe),
+            sanitizeCell(recUp.hoTen),
+            sanitizeCell(recUp.lop),
+            sanitizeCell(recUp.trangThai),
+            sanitizeCell(recUp.nguoiDiemDanh),
+          ]);
+          styleDataSheetRows_(attSheetUp, getSchemaByName_("DiemDanhGiaoLy"), attSheetUp.getLastRow(), 1);
+        }
+        return jsonResponse({ ok: true, data: recUp });
+      }
+      if (action === "deleteAttendance") {
+        var delAttCode = String(payload.maThe || "").trim().toUpperCase();
+        var delAttDate = String(payload.ngay || "").trim();
+        var attSheetDel = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("DiemDanhGiaoLy");
+        var tzDel = SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone() || "Asia/Ho_Chi_Minh";
+        var attRowsDel = readRows(attSheetDel);
+        var attDeleted = false;
+        for (var ad = attRowsDel.length - 1; ad >= 0; ad--) {
+          var dRowDate = formatCellDate(attRowsDel[ad][1], tzDel);
+          var dRowCode = String(attRowsDel[ad][3] || "").trim().toUpperCase();
+          if (dRowDate === delAttDate && dRowCode === delAttCode) {
+            attSheetDel.deleteRow(ad + 2);
+            attDeleted = true;
+          }
+        }
+        if (attDeleted && attSheetDel.getLastRow() > 1) {
+          styleDataSheetRows_(attSheetDel, getSchemaByName_("DiemDanhGiaoLy"));
+        }
+        return jsonResponse({ ok: true, data: attDeleted });
+      }
       if (action === "addScore") {
         var s = payload.record;
         var scoreSheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("DiemBaiHoc");

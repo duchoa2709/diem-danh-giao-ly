@@ -3,9 +3,11 @@ import { getAdminSession } from "@/lib/auth";
 import {
   addCatechismAttendance,
   addCatechismAttendanceBatch,
+  deleteCatechismAttendance,
   getDatabase,
   getVietnamDateString,
   getVietnamTimeString,
+  upsertCatechismAttendance,
 } from "@/lib/db";
 import {
   getAttendanceGateForDate,
@@ -279,6 +281,118 @@ export async function POST(request: Request) {
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Lỗi lưu điểm danh" },
+      { status: 500 }
+    );
+  }
+}
+
+// Sửa hoặc bổ sung điểm danh cho 1 ngày cụ thể từ lịch hồ sơ thiếu nhi
+export async function PUT(request: Request) {
+  const session = await getAdminSession();
+  if (!session) {
+    return NextResponse.json({ error: "Chưa đăng nhập Admin." }, { status: 401 });
+  }
+
+  try {
+    const body = await safeParseJson<{
+      maThe?: string;
+      ngay?: string;
+      trangThai?: AttendanceStatus;
+    }>(request);
+    if (!body) {
+      return NextResponse.json(
+        { error: "Dữ liệu JSON không hợp lệ." },
+        { status: 400 }
+      );
+    }
+
+    const maThe = normalizeStudentCode(body.maThe || "");
+    const ngay = String(body.ngay || "").trim();
+    const trangThai = body.trangThai;
+
+    if (!maThe || !DATE_REGEX.test(ngay)) {
+      return NextResponse.json(
+        { error: "Thiếu mã học viên hoặc ngày không hợp lệ (YYYY-MM-DD)." },
+        { status: 400 }
+      );
+    }
+    if (!ALLOWED_STATUSES.includes(trangThai as AttendanceStatus)) {
+      return NextResponse.json(
+        { error: "Trạng thái điểm danh không hợp lệ." },
+        { status: 400 }
+      );
+    }
+
+    const db = await getDatabase(true);
+    const student = db.students.find(
+      (s) => s.maThe.trim().toUpperCase() === maThe.toUpperCase()
+    );
+    if (!student) {
+      return NextResponse.json(
+        { error: `Không tìm thấy thiếu nhi có mã "${maThe}".` },
+        { status: 404 }
+      );
+    }
+
+    const record: CatechismAttendance = {
+      id: `DD-${Date.now()}`,
+      ngay,
+      gio: getVietnamTimeString(),
+      maThe: student.maThe,
+      hoTen: `${student.tenThanh ? `${student.tenThanh} ` : ""}${student.hoTen}`,
+      lop: student.lop,
+      trangThai: trangThai as AttendanceStatus,
+      nguoiDiemDanh: session.fullName,
+    };
+
+    const saved = await upsertCatechismAttendance(record);
+    return NextResponse.json({
+      ok: true,
+      record: saved,
+      message: `Đã cập nhật điểm danh ngày ${ngay}: ${saved.trangThai}.`,
+    });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Lỗi cập nhật điểm danh" },
+      { status: 500 }
+    );
+  }
+}
+
+// Xóa bản ghi điểm danh của 1 ngày cụ thể
+export async function DELETE(request: Request) {
+  const session = await getAdminSession();
+  if (!session) {
+    return NextResponse.json({ error: "Chưa đăng nhập Admin." }, { status: 401 });
+  }
+
+  try {
+    const { searchParams } = new URL(request.url);
+    const maThe = normalizeStudentCode(searchParams.get("maThe") || "");
+    const ngay = (searchParams.get("ngay") || "").trim();
+
+    if (!maThe || !DATE_REGEX.test(ngay)) {
+      return NextResponse.json(
+        { error: "Thiếu mã học viên hoặc ngày cần xóa điểm danh." },
+        { status: 400 }
+      );
+    }
+
+    const deleted = await deleteCatechismAttendance(maThe, ngay);
+    if (!deleted) {
+      return NextResponse.json(
+        { error: `Không có dữ liệu điểm danh ngày ${ngay} để xóa.` },
+        { status: 404 }
+      );
+    }
+
+    return NextResponse.json({
+      ok: true,
+      message: `Đã xóa điểm danh ngày ${ngay}.`,
+    });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Lỗi xóa điểm danh" },
       { status: 500 }
     );
   }

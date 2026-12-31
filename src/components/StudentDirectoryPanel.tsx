@@ -5,6 +5,7 @@ import {
   ArrowUpDown,
   Award,
   BookOpen,
+  CheckCircle2,
   ChevronDown,
   ExternalLink,
   Filter,
@@ -21,11 +22,47 @@ import {
 } from "lucide-react";
 import AttendanceCalendar from "./AttendanceCalendar";
 import StudentImageImportPanel from "./StudentImageImportPanel";
-import type { Student, StudentProfileResponse } from "@/types";
+import type {
+  AttendanceStatus,
+  CatechismAttendance,
+  LessonScore,
+  Semester,
+  Student,
+  StudentProfileResponse,
+} from "@/types";
+
+export type PendingEditItem =
+  | {
+      localId: string;
+      kind: "score_update";
+      label: string;
+      id: string;
+      hocKy: Semester;
+      tenBaiHoc: string;
+      diem: number;
+      ghiChu: string;
+    }
+  | {
+      localId: string;
+      kind: "attendance_upsert";
+      label: string;
+      maThe: string;
+      ngay: string;
+      trangThai: AttendanceStatus;
+    }
+  | {
+      localId: string;
+      kind: "student_update";
+      label: string;
+      originalMaThe: string;
+      student: Student;
+    };
 
 interface StudentDirectoryPanelProps {
   tiniStudentBaseUrl: string;
   canUseAiImport?: boolean;
+  onQueueEdit?: (item: PendingEditItem) => void;
+  syncVersion?: number;
 }
 
 const STUDENTS_CACHE_STORAGE_KEY = "gl_students_cache_v1";
@@ -98,6 +135,8 @@ const EMPTY_STUDENT: Student = {
 export default function StudentDirectoryPanel({
   tiniStudentBaseUrl,
   canUseAiImport = false,
+  onQueueEdit,
+  syncVersion = 0,
 }: StudentDirectoryPanelProps) {
   const [students, setStudents] = useState<Student[]>([]);
   const [loading, setLoading] = useState(true);
@@ -121,6 +160,22 @@ export default function StudentDirectoryPanel({
     useState<StudentProfileResponse | null>(null);
   const [openScoresDropdown, setOpenScoresDropdown] = useState(false);
   const [openAttendanceDropdown, setOpenAttendanceDropdown] = useState(false);
+
+  // Sửa điểm trực tiếp trong hồ sơ thiếu nhi
+  const [editingScoreId, setEditingScoreId] = useState<string | null>(null);
+  const [editScoreSem, setEditScoreSem] = useState<Semester>("HK1");
+  const [editScoreLesson, setEditScoreLesson] = useState("");
+  const [editScoreVal, setEditScoreVal] = useState("");
+  const [editScoreNote, setEditScoreNote] = useState("");
+  const [savingScore, setSavingScore] = useState(false);
+
+  // Chỉnh sửa điểm danh khi bấm vào 1 ngày trên lịch
+  const [selectedAttDate, setSelectedAttDate] = useState<{
+    dateStr: string;
+    record?: CatechismAttendance;
+    holidayReason?: string;
+  } | null>(null);
+  const [savingAtt, setSavingAtt] = useState(false);
 
   // Popup Thêm / Sửa thiếu nhi
   const [formMode, setFormMode] = useState<"create" | "edit" | null>(null);
@@ -160,7 +215,7 @@ export default function StudentDirectoryPanel({
 
   useEffect(() => {
     void loadStudents();
-  }, []);
+  }, [syncVersion]);
 
   useEffect(() => {
     if (!notice) return;
@@ -220,8 +275,10 @@ export default function StudentDirectoryPanel({
   const openStudentDetail = async (student: Student) => {
     setSelectedStudent(student);
     setDetailProfile(null);
-    setOpenScoresDropdown(false);
-    setOpenAttendanceDropdown(false);
+    setEditingScoreId(null);
+    setSelectedAttDate(null);
+    setOpenScoresDropdown(true);
+    setOpenAttendanceDropdown(true);
     setDetailLoading(true);
     try {
       const res = await fetch(
@@ -236,6 +293,284 @@ export default function StudentDirectoryPanel({
       setDetailLoading(false);
     }
   };
+
+  const refreshDetailProfile = async (maThe: string) => {
+    try {
+      const res = await fetch(`/api/student/${encodeURIComponent(maThe)}`, {
+        cache: "no-store",
+      });
+      if (res.ok) {
+        const data = (await res.json()) as StudentProfileResponse;
+        setDetailProfile(data);
+        return data;
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  };
+
+  const startEditScoreInline = (sc: LessonScore) => {
+    setEditingScoreId(sc.id);
+    setEditScoreSem(sc.hocKy === "HK2" ? "HK2" : "HK1");
+    setEditScoreLesson(sc.tenBaiHoc);
+    setEditScoreVal(String(sc.diem));
+    setEditScoreNote(sc.ghiChu || "");
+  };
+
+  const handleSaveScoreInline = async (scoreId: string) => {
+    if (!selectedStudent) return;
+    if (editScoreVal.trim() === "") {
+      setNotice({ type: "error", text: "Vui lòng nhập điểm số (0 đến 10)." });
+      return;
+    }
+    const numScore = Math.round(Number(editScoreVal) * 100) / 100;
+    if (!Number.isFinite(numScore) || numScore < 0 || numScore > 10) {
+      setNotice({ type: "error", text: "Điểm phải nằm trong khoảng từ 0 đến 10." });
+      return;
+    }
+    const cleanLesson = editScoreLesson.trim();
+    if (!cleanLesson) {
+      setNotice({ type: "error", text: "Tên bài học không được để trống." });
+      return;
+    }
+
+    // Lưu tạm tức thì 0ms vào bộ nhớ tạm & đồng bộ qua bong bóng góc phải
+    if (onQueueEdit) {
+      onQueueEdit({
+        localId: `ED-SC-${scoreId}`,
+        kind: "score_update",
+        label: `Sửa điểm ${cleanLesson} (${selectedStudent.hoTen}) → ${numScore}`,
+        id: scoreId,
+        hocKy: editScoreSem,
+        tenBaiHoc: cleanLesson,
+        diem: numScore,
+        ghiChu: editScoreNote.trim(),
+      });
+      setDetailProfile((prev) => {
+        if (!prev) return prev;
+        const nextScores = prev.diemBaiHoc.map((sc) =>
+          sc.id === scoreId
+            ? {
+                ...sc,
+                hocKy: editScoreSem,
+                tenBaiHoc: cleanLesson,
+                diem: numScore,
+                ghiChu: editScoreNote.trim(),
+              }
+            : sc
+        );
+        const avg =
+          nextScores.length > 0
+            ? Number(
+                (
+                  nextScores.reduce((s, i) => s + Number(i.diem || 0), 0) /
+                  nextScores.length
+                ).toFixed(2)
+              )
+            : null;
+        return { ...prev, diemBaiHoc: nextScores, diemTrungBinh: avg };
+      });
+      setEditingScoreId(null);
+      setNotice({
+        type: "success",
+        text: `Đã lưu tạm chỉnh sửa điểm ${numScore} (${cleanLesson}) — bấm bong bóng góc phải để đồng bộ!`,
+      });
+      return;
+    }
+
+    setSavingScore(true);
+    try {
+      const res = await fetch("/api/admin/scores", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: scoreId,
+          hocKy: editScoreSem,
+          tenBaiHoc: cleanLesson,
+          diem: numScore,
+          ghiChu: editScoreNote.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setNotice({ type: "error", text: data.error || "Không thể sửa điểm." });
+        return;
+      }
+      setEditingScoreId(null);
+      setNotice({ type: "success", text: data.message || "Đã cập nhật điểm!" });
+      await refreshDetailProfile(selectedStudent.maThe);
+    } catch {
+      setNotice({ type: "error", text: "Lỗi kết nối khi sửa điểm." });
+    } finally {
+      setSavingScore(false);
+    }
+  };
+
+  const handleDeleteScoreInline = async (sc: LessonScore) => {
+    if (!selectedStudent) return;
+    setSavingScore(true);
+    try {
+      const res = await fetch(
+        `/api/admin/scores?id=${encodeURIComponent(sc.id)}`,
+        { method: "DELETE" }
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        setNotice({ type: "error", text: data.error || "Không thể xóa điểm." });
+        return;
+      }
+      setEditingScoreId(null);
+      setNotice({
+        type: "success",
+        text: `Đã xóa điểm "${sc.tenBaiHoc}".`,
+      });
+      await refreshDetailProfile(selectedStudent.maThe);
+    } catch {
+      setNotice({ type: "error", text: "Lỗi kết nối khi xóa điểm." });
+    } finally {
+      setSavingScore(false);
+    }
+  };
+
+  const handleUpdateAttendanceDate = async (status: AttendanceStatus) => {
+    if (!selectedStudent || !selectedAttDate) return;
+
+    // Lưu tạm tức thì 0ms vào bộ nhớ tạm & cập nhật ngay trên lịch
+    if (onQueueEdit) {
+      const targetDate = selectedAttDate.dateStr;
+      const nowTime = new Intl.DateTimeFormat("vi-VN", {
+        timeZone: "Asia/Ho_Chi_Minh",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: false,
+      }).format(new Date());
+
+      onQueueEdit({
+        localId: `ED-ATT-${selectedStudent.maThe.trim().toUpperCase()}-${targetDate}`,
+        kind: "attendance_upsert",
+        label: `Điểm danh ${formatBirthDate(targetDate)} (${selectedStudent.hoTen}) → ${status}`,
+        maThe: selectedStudent.maThe,
+        ngay: targetDate,
+        trangThai: status,
+      });
+
+      const optimisticRec: CatechismAttendance = {
+        id: selectedAttDate.record?.id || `TMP-ATT-${Date.now()}`,
+        ngay: targetDate,
+        gio: selectedAttDate.record?.gio || nowTime,
+        maThe: selectedStudent.maThe,
+        hoTen: `${selectedStudent.tenThanh ? `${selectedStudent.tenThanh} ` : ""}${selectedStudent.hoTen}`,
+        lop: selectedStudent.lop,
+        trangThai: status,
+        nguoiDiemDanh: "Lưu tạm",
+      };
+
+      setDetailProfile((prev) => {
+        if (!prev) return prev;
+        const idx = prev.lichSuDiemDanhGiaoLy.findIndex(
+          (r) => r.ngay === targetDate
+        );
+        const nextList =
+          idx >= 0
+            ? prev.lichSuDiemDanhGiaoLy.map((r, i) =>
+                i === idx ? optimisticRec : r
+              )
+            : [optimisticRec, ...prev.lichSuDiemDanhGiaoLy];
+        return { ...prev, lichSuDiemDanhGiaoLy: nextList };
+      });
+      setSelectedAttDate((prev) =>
+        prev ? { ...prev, record: optimisticRec } : null
+      );
+      setNotice({
+        type: "success",
+        text: `Đã lưu tạm điểm danh ngày ${formatBirthDate(targetDate)}: ${status} — bấm bong bóng góc phải để đồng bộ!`,
+      });
+      return;
+    }
+
+    setSavingAtt(true);
+    try {
+      const res = await fetch("/api/admin/attendance", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          maThe: selectedStudent.maThe,
+          ngay: selectedAttDate.dateStr,
+          trangThai: status,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setNotice({
+          type: "error",
+          text: data.error || "Không thể cập nhật điểm danh.",
+        });
+        return;
+      }
+      setNotice({
+        type: "success",
+        text: `Đã cập nhật điểm danh ngày ${formatBirthDate(
+          selectedAttDate.dateStr
+        )}: ${status}.`,
+      });
+      const nextProfile = await refreshDetailProfile(selectedStudent.maThe);
+      if (nextProfile) {
+        const updatedRec = nextProfile.lichSuDiemDanhGiaoLy.find(
+          (r) => r.ngay === selectedAttDate.dateStr
+        );
+        setSelectedAttDate((prev) =>
+          prev ? { ...prev, record: updatedRec } : null
+        );
+      }
+    } catch {
+      setNotice({ type: "error", text: "Lỗi kết nối khi cập nhật điểm danh." });
+    } finally {
+      setSavingAtt(false);
+    }
+  };
+
+  const handleDeleteAttendanceDate = async () => {
+    if (!selectedStudent || !selectedAttDate) return;
+    setSavingAtt(true);
+    try {
+      const res = await fetch(
+        `/api/admin/attendance?maThe=${encodeURIComponent(
+          selectedStudent.maThe
+        )}&ngay=${encodeURIComponent(selectedAttDate.dateStr)}`,
+        { method: "DELETE" }
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        setNotice({
+          type: "error",
+          text: data.error || "Không thể xóa điểm danh ngày này.",
+        });
+        return;
+      }
+      setNotice({
+        type: "success",
+        text: `Đã xóa điểm danh ngày ${formatBirthDate(selectedAttDate.dateStr)}.`,
+      });
+      await refreshDetailProfile(selectedStudent.maThe);
+      setSelectedAttDate((prev) => (prev ? { ...prev, record: undefined } : null));
+    } catch {
+      setNotice({ type: "error", text: "Lỗi kết nối khi xóa điểm danh." });
+    } finally {
+      setSavingAtt(false);
+    }
+  };
+
+  const sortedDetailScores = useMemo(() => {
+    if (!detailProfile) return [];
+    return [...detailProfile.diemBaiHoc].sort((a, b) => {
+      const semA = a.hocKy === "HK2" ? 2 : 1;
+      const semB = b.hocKy === "HK2" ? 2 : 1;
+      if (semA !== semB) return semA - semB;
+      return a.tenBaiHoc.localeCompare(b.tenBaiHoc, "vi", { numeric: true });
+    });
+  }, [detailProfile]);
 
   const openCreateModal = () => {
     setFormMode("create");
@@ -270,6 +605,47 @@ export default function StudentDirectoryPanel({
       });
       return;
     }
+
+    // Khi SỬA thiếu nhi: lưu tạm tức thì vào bộ nhớ tạm & đồng bộ 1 lần qua bong bóng góc phải
+    if (formMode === "edit" && onQueueEdit) {
+      const cleaned: Student = {
+        maThe: formStudent.maThe.trim(),
+        tenThanh: (formStudent.tenThanh || "").trim(),
+        hoTen: formStudent.hoTen.trim(),
+        ngaySinh: (formStudent.ngaySinh || "").trim(),
+        gioiTinh: (formStudent.gioiTinh || "") as Student["gioiTinh"],
+        lop: (formStudent.lop || "").trim(),
+        sdtPhuHuynh: (formStudent.sdtPhuHuynh || "").trim(),
+      };
+      onQueueEdit({
+        localId: `ED-ST-${originalMaThe.trim().toUpperCase()}`,
+        kind: "student_update",
+        label: `Sửa thiếu nhi ${cleaned.tenThanh ? `${cleaned.tenThanh} ` : ""}${cleaned.hoTen} (${cleaned.maThe})`,
+        originalMaThe,
+        student: cleaned,
+      });
+      setStudents((prev) => {
+        const next = prev.map((s) =>
+          s.maThe.trim().toUpperCase() === originalMaThe.trim().toUpperCase()
+            ? cleaned
+            : s
+        );
+        if (typeof window !== "undefined") {
+          window.localStorage.setItem(
+            STUDENTS_CACHE_STORAGE_KEY,
+            JSON.stringify(next)
+          );
+        }
+        return next;
+      });
+      setFormMode(null);
+      setNotice({
+        type: "success",
+        text: `Đã lưu tạm chỉnh sửa em ${cleaned.hoTen} — bấm bong bóng góc phải để đồng bộ!`,
+      });
+      return;
+    }
+
     setSavingForm(true);
     try {
       const res = await fetch("/api/admin/students", {
@@ -338,23 +714,29 @@ export default function StudentDirectoryPanel({
 
   return (
     <>
-      {/* Thông báo nổi ngắn */}
+      {/* Thông báo popup nổi luôn nằm trên mọi hộp thoại (z-[70]) */}
       {notice && (
-        <div className="fixed left-1/2 top-16 z-50 !m-0 w-[calc(100%-1.5rem)] max-w-md -translate-x-1/2 sm:top-20">
+        <div className="fixed left-1/2 top-5 z-[70] !m-0 w-[calc(100%-1.5rem)] max-w-md -translate-x-1/2 sm:top-6">
           <div
-            className={`flex items-center justify-between gap-2 rounded-2xl border px-4 py-3 text-xs font-bold shadow-xl backdrop-blur ${
+            className={`flex items-center justify-between gap-2.5 rounded-2xl border px-4 py-3 text-xs font-bold shadow-2xl backdrop-blur ${
               notice.type === "success"
-                ? "border-emerald-200 bg-emerald-50/95 text-emerald-900"
+                ? "border-emerald-300 bg-emerald-600 text-white"
                 : notice.type === "warning"
-                ? "border-amber-200 bg-amber-50/95 text-amber-900"
-                : "border-red-200 bg-red-50/95 text-red-800"
+                ? "border-amber-300 bg-amber-500 text-white"
+                : "border-red-300 bg-red-600 text-white"
             }`}
           >
-            <span>{notice.text}</span>
+            <div className="flex items-center gap-2">
+              {notice.type === "success" && (
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+              )}
+              <span className="leading-snug">{notice.text}</span>
+            </div>
             <button
               type="button"
               onClick={() => setNotice(null)}
-              className="rounded-lg p-1 opacity-70 hover:opacity-100"
+              aria-label="Đóng thông báo"
+              className="shrink-0 rounded-lg p-1 text-white/80 hover:bg-white/15 hover:text-white"
             >
               <X className="h-4 w-4" />
             </button>
@@ -1030,47 +1412,184 @@ export default function StudentDirectoryPanel({
 
                     {openScoresDropdown && (
                       <div className="border-t border-slate-200 bg-white p-3.5">
-                        {detailProfile.diemBaiHoc.length === 0 ? (
+                        {sortedDetailScores.length === 0 ? (
                           <p className="text-xs text-slate-400">
                             Chưa có điểm bài học.
                           </p>
                         ) : (
-                          <div className="space-y-1.5">
-                            {detailProfile.diemBaiHoc.map((sc) => (
-                              <div
-                                key={sc.id}
-                                className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2 text-xs"
-                              >
-                                <div>
-                                  <div className="flex items-center gap-1.5 font-semibold text-slate-800">
-                                    <span>{sc.tenBaiHoc}</span>
+                          <div className="space-y-3">
+                            {(["HK1", "HK2"] as const).map((sem) => {
+                              const semItems = sortedDetailScores.filter(
+                                (s) => (s.hocKy === "HK2" ? "HK2" : "HK1") === sem
+                              );
+                              if (semItems.length === 0) return null;
+                              const semAvg = Number(
+                                (
+                                  semItems.reduce(
+                                    (sum, i) => sum + Number(i.diem || 0),
+                                    0
+                                  ) / semItems.length
+                                ).toFixed(2)
+                              );
+                              return (
+                                <div key={sem} className="space-y-1.5">
+                                  <div className="flex items-center justify-between px-1">
                                     <span
-                                      className={`rounded-md px-1.5 py-0.5 text-[10px] font-extrabold ${
-                                        sc.hocKy === "HK2"
+                                      className={`rounded-md px-2 py-0.5 text-[11px] font-extrabold ${
+                                        sem === "HK2"
                                           ? "bg-violet-100 text-violet-700"
                                           : "bg-blue-100 text-blue-700"
                                       }`}
                                     >
-                                      {sc.hocKy === "HK2" ? "HK2" : "HK1"}
+                                      {sem === "HK1" ? "Học kì 1" : "Học kì 2"} (
+                                      {semItems.length} bài)
+                                    </span>
+                                    <span className="text-[11px] font-bold text-amber-700">
+                                      TB {sem}: {semAvg}
                                     </span>
                                   </div>
-                                  <div className="text-[11px] text-slate-500">
-                                    {sc.ngay}
-                                    {sc.ghiChu ? ` • ${sc.ghiChu}` : ""}
-                                  </div>
+
+                                  {semItems.map((sc) =>
+                                    editingScoreId === sc.id ? (
+                                      <div
+                                        key={sc.id}
+                                        className="space-y-2 rounded-xl border border-amber-300 bg-amber-50/60 p-3 text-xs"
+                                      >
+                                        <div className="grid grid-cols-3 gap-2">
+                                          <select
+                                            value={editScoreSem}
+                                            onChange={(e) =>
+                                              setEditScoreSem(
+                                                e.target.value as Semester
+                                              )
+                                            }
+                                            className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-bold"
+                                          >
+                                            <option value="HK1">Học kì 1</option>
+                                            <option value="HK2">Học kì 2</option>
+                                          </select>
+                                          <input
+                                            type="text"
+                                            value={editScoreLesson}
+                                            onChange={(e) =>
+                                              setEditScoreLesson(e.target.value)
+                                            }
+                                            placeholder="Tên bài học"
+                                            className="col-span-2 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold"
+                                          />
+                                        </div>
+                                        <div className="grid grid-cols-3 gap-2">
+                                          <input
+                                            type="number"
+                                            step="0.1"
+                                            min="0"
+                                            max="10"
+                                            value={editScoreVal}
+                                            onChange={(e) =>
+                                              setEditScoreVal(e.target.value)
+                                            }
+                                            placeholder="Điểm"
+                                            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold"
+                                          />
+                                          <input
+                                            type="text"
+                                            value={editScoreNote}
+                                            onChange={(e) =>
+                                              setEditScoreNote(e.target.value)
+                                            }
+                                            placeholder="Ghi chú"
+                                            className="col-span-2 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                                          />
+                                        </div>
+                                        <div className="flex items-center justify-between gap-2 pt-1">
+                                          <button
+                                            type="button"
+                                            disabled={savingScore}
+                                            onClick={() =>
+                                              void handleDeleteScoreInline(sc)
+                                            }
+                                            className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-white px-2.5 py-1 text-[11px] font-bold text-red-600 hover:bg-red-50"
+                                          >
+                                            <Trash2 className="h-3.5 w-3.5" />
+                                            Xóa điểm
+                                          </button>
+                                          <div className="flex items-center gap-1.5">
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                setEditingScoreId(null)
+                                              }
+                                              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-600"
+                                            >
+                                              Hủy
+                                            </button>
+                                            <button
+                                              type="button"
+                                              disabled={savingScore}
+                                              onClick={() =>
+                                                void handleSaveScoreInline(sc.id)
+                                              }
+                                              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-60"
+                                            >
+                                              <Save className="h-3.5 w-3.5" />
+                                              {savingScore ? "Đang lưu..." : "Lưu"}
+                                            </button>
+                                          </div>
+                                        </div>
+                                      </div>
+                                    ) : (
+                                      <div
+                                        key={sc.id}
+                                        className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2 text-xs"
+                                      >
+                                        <div className="min-w-0 flex-1">
+                                          <div className="font-semibold text-slate-800">
+                                            {sc.tenBaiHoc}
+                                          </div>
+                                          <div className="text-[11px] text-slate-500">
+                                            {formatBirthDate(sc.ngay)}
+                                            {sc.nguoiNhap
+                                              ? ` • ${sc.nguoiNhap}`
+                                              : ""}
+                                            {sc.ghiChu ? ` • ${sc.ghiChu}` : ""}
+                                          </div>
+                                        </div>
+                                        <div className="flex shrink-0 items-center gap-1.5">
+                                          <span
+                                            className={`min-w-[40px] rounded-lg px-2 py-1 text-center font-extrabold ${
+                                              Number(sc.diem) >= 8
+                                                ? "bg-emerald-100 text-emerald-700"
+                                                : Number(sc.diem) >= 5
+                                                ? "bg-amber-100 text-amber-800"
+                                                : "bg-red-100 text-red-700"
+                                            }`}
+                                          >
+                                            {sc.diem}
+                                          </span>
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              startEditScoreInline(sc)
+                                            }
+                                            className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-100"
+                                            title="Sửa điểm bài này"
+                                          >
+                                            <Pencil className="h-3.5 w-3.5" />
+                                          </button>
+                                        </div>
+                                      </div>
+                                    )
+                                  )}
                                 </div>
-                                <span className="rounded-lg bg-amber-100 px-2.5 py-1 font-extrabold text-amber-800">
-                                  {sc.diem}
-                                </span>
-                              </div>
-                            ))}
+                              );
+                            })}
                           </div>
                         )}
                       </div>
                     )}
                   </div>
 
-                  {/* Nút đổ xuống: Lịch điểm danh giáo lý */}
+                  {/* Nút đổ xuống: Lịch điểm danh giáo lý (bấm vào ngày để sửa) */}
                   <div className="overflow-hidden rounded-2xl border border-slate-200">
                     <button
                       type="button"
@@ -1090,12 +1609,101 @@ export default function StudentDirectoryPanel({
                     </button>
 
                     {openAttendanceDropdown && (
-                      <div className="border-t border-slate-200 bg-white p-3">
+                      <div className="space-y-3 border-t border-slate-200 bg-white p-3">
+                        <p className="text-center text-[11px] font-medium text-blue-600">
+                          Bấm trực tiếp vào một ngày trên lịch để thêm, sửa hoặc
+                          xóa điểm danh
+                        </p>
+
                         <AttendanceCalendar
                           classNameLabel={selectedStudent.lop}
                           records={detailProfile.lichSuDiemDanhGiaoLy}
                           scheduleConfig={detailProfile.lichHocConfig}
+                          editable={true}
+                          selectedDate={selectedAttDate?.dateStr || null}
+                          onSelectDate={(info) => setSelectedAttDate(info)}
                         />
+
+                        {selectedAttDate && (
+                          <div className="space-y-2.5 rounded-2xl border border-blue-200 bg-blue-50/60 p-3.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <div>
+                                <div className="text-xs font-extrabold text-slate-900">
+                                  Chỉnh sửa điểm danh ngày{" "}
+                                  {formatBirthDate(selectedAttDate.dateStr)}
+                                </div>
+                                <div className="text-[11px] text-slate-600">
+                                  Trạng thái hiện tại:{" "}
+                                  <strong>
+                                    {selectedAttDate.record
+                                      ? `${selectedAttDate.record.trangThai} (${selectedAttDate.record.gio})`
+                                      : "Chưa điểm danh"}
+                                  </strong>
+                                  {selectedAttDate.holidayReason && (
+                                    <span className="ml-1 text-amber-700">
+                                      • Lịch nghỉ: {selectedAttDate.holidayReason}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => setSelectedAttDate(null)}
+                                className="rounded-lg p-1 text-slate-400 hover:bg-white hover:text-slate-700"
+                              >
+                                <X className="h-4 w-4" />
+                              </button>
+                            </div>
+
+                            <div className="grid grid-cols-3 gap-2">
+                              {(
+                                ["Có mặt", "Có phép", "Không phép"] as const
+                              ).map((st) => {
+                                const isCurrent =
+                                  selectedAttDate.record?.trangThai === st;
+                                const btnClass =
+                                  st === "Có mặt"
+                                    ? isCurrent
+                                      ? "bg-emerald-600 text-white ring-2 ring-emerald-300"
+                                      : "border border-emerald-300 bg-white text-emerald-700 hover:bg-emerald-50"
+                                    : st === "Có phép"
+                                    ? isCurrent
+                                      ? "bg-blue-600 text-white ring-2 ring-blue-300"
+                                      : "border border-blue-300 bg-white text-blue-700 hover:bg-blue-50"
+                                    : isCurrent
+                                    ? "bg-red-600 text-white ring-2 ring-red-300"
+                                    : "border border-red-300 bg-white text-red-700 hover:bg-red-50";
+                                return (
+                                  <button
+                                    key={st}
+                                    type="button"
+                                    disabled={savingAtt}
+                                    onClick={() =>
+                                      void handleUpdateAttendanceDate(st)
+                                    }
+                                    className={`rounded-xl py-2 text-xs font-bold transition disabled:opacity-50 ${btnClass}`}
+                                  >
+                                    {st}
+                                  </button>
+                                );
+                              })}
+                            </div>
+
+                            {selectedAttDate.record && (
+                              <button
+                                type="button"
+                                disabled={savingAtt}
+                                onClick={() =>
+                                  void handleDeleteAttendanceDate()
+                                }
+                                className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-red-200 bg-white py-2 text-xs font-bold text-red-600 transition hover:bg-red-50 disabled:opacity-50"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                Xóa điểm danh ngày này
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>

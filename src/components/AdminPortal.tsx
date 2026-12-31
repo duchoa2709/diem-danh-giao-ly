@@ -29,7 +29,9 @@ import {
   X,
 } from "lucide-react";
 import QrScanner from "./QrScanner";
-import StudentDirectoryPanel from "./StudentDirectoryPanel";
+import StudentDirectoryPanel, {
+  type PendingEditItem,
+} from "./StudentDirectoryPanel";
 import AdminSettingsHub from "./AdminSettingsHub";
 import type { PendingLessonItem } from "./LessonsManagerPanel";
 import type { AttendanceGateStatus } from "@/lib/attendance-schedule";
@@ -68,6 +70,7 @@ interface PendingScoreItem {
 const PENDING_QUEUE_STORAGE_KEY = "gl_pending_attendance_queue";
 const PENDING_SCORES_STORAGE_KEY = "gl_pending_scores_queue_v1";
 const PENDING_LESSONS_STORAGE_KEY = "gl_pending_lessons_queue_v1";
+const PENDING_EDITS_STORAGE_KEY = "gl_pending_edits_queue_v1";
 const STUDENTS_CACHE_STORAGE_KEY = "gl_students_cache_v1";
 
 function formatScoreTime(score: LessonScore): string {
@@ -175,7 +178,10 @@ export default function AdminPortal() {
   const pendingScoresRef = useRef<PendingScoreItem[]>([]);
   const [pendingLessons, setPendingLessons] = useState<PendingLessonItem[]>([]);
   const pendingLessonsRef = useRef<PendingLessonItem[]>([]);
+  const [pendingEdits, setPendingEdits] = useState<PendingEditItem[]>([]);
+  const pendingEditsRef = useRef<PendingEditItem[]>([]);
   const [lessonsSyncVersion, setLessonsSyncVersion] = useState(0);
+  const [directorySyncVersion, setDirectorySyncVersion] = useState(0);
   const [showQueueDrawer, setShowQueueDrawer] = useState(false);
   const [syncingQueue, setSyncingQueue] = useState(false);
   const [leftToast, setLeftToast] = useState<{
@@ -366,6 +372,14 @@ export default function AdminPortal() {
             setPendingLessons(parsedLs);
           }
         }
+        const rawEdits = window.localStorage.getItem(PENDING_EDITS_STORAGE_KEY);
+        if (rawEdits) {
+          const parsedEd = JSON.parse(rawEdits);
+          if (Array.isArray(parsedEd)) {
+            pendingEditsRef.current = parsedEd;
+            setPendingEdits(parsedEd);
+          }
+        }
         const rawStudents = window.localStorage.getItem(
           STUDENTS_CACHE_STORAGE_KEY
         );
@@ -458,6 +472,34 @@ export default function AdminPortal() {
 
   const handleRemovePendingScore = (localId: string) => {
     updatePendingScores((prev) => prev.filter((s) => s.localId !== localId));
+  };
+
+  const updatePendingEdits = (
+    updater: (prev: PendingEditItem[]) => PendingEditItem[]
+  ) => {
+    setPendingEdits((prev) => {
+      const next = updater(prev);
+      pendingEditsRef.current = next;
+      if (typeof window !== "undefined") {
+        window.localStorage.setItem(
+          PENDING_EDITS_STORAGE_KEY,
+          JSON.stringify(next)
+        );
+      }
+      return next;
+    });
+  };
+
+  const handleQueueEdit = (item: PendingEditItem) => {
+    updatePendingEdits((prev) => {
+      const filtered = prev.filter((x) => x.localId !== item.localId);
+      return [item, ...filtered];
+    });
+    vibrateScan("ok");
+  };
+
+  const handleRemovePendingEdit = (localId: string) => {
+    updatePendingEdits((prev) => prev.filter((e) => e.localId !== localId));
   };
 
   // Đóng dropdown menu & dropdown thông báo khi click ra ngoài hoặc bấm ESC
@@ -847,16 +889,21 @@ export default function AdminPortal() {
   };
 
   const totalPendingCount =
-    pendingQueue.length + pendingScores.length + pendingLessons.length;
+    pendingQueue.length +
+    pendingScores.length +
+    pendingLessons.length +
+    pendingEdits.length;
 
   const handleSyncAllPending = async () => {
     const attSnapshot = pendingQueueRef.current;
     const scoreSnapshot = pendingScoresRef.current;
     const lessonSnapshot = pendingLessonsRef.current;
+    const editSnapshot = pendingEditsRef.current;
     if (
       (attSnapshot.length === 0 &&
         scoreSnapshot.length === 0 &&
-        lessonSnapshot.length === 0) ||
+        lessonSnapshot.length === 0 &&
+        editSnapshot.length === 0) ||
       syncingQueue
     ) {
       return;
@@ -965,6 +1012,75 @@ export default function AdminPortal() {
           }
         } catch {
           errors.push("Lỗi mạng khi đồng bộ điểm bài học.");
+        }
+      }
+
+      // 4. Đồng bộ các thao tác chỉnh sửa lưu tạm (sửa thiếu nhi, sửa điểm danh, sửa điểm)
+      if (editSnapshot.length > 0) {
+        let editOk = 0;
+        const succeededEditIds = new Set<string>();
+        let touchedStudents = false;
+        let touchedAttendance = false;
+        let touchedScores = false;
+
+        for (const ed of editSnapshot) {
+          try {
+            let res: Response;
+            if (ed.kind === "student_update") {
+              res = await fetch("/api/admin/students", {
+                method: "PUT",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  originalMaThe: ed.originalMaThe,
+                  student: ed.student,
+                }),
+              });
+              if (res.ok) touchedStudents = true;
+            } else if (ed.kind === "attendance_upsert") {
+              res = await fetch("/api/admin/attendance", {
+                method: "PUT",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  maThe: ed.maThe,
+                  ngay: ed.ngay,
+                  trangThai: ed.trangThai,
+                }),
+              });
+              if (res.ok) touchedAttendance = true;
+            } else {
+              res = await fetch("/api/admin/scores", {
+                method: "PUT",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  id: ed.id,
+                  hocKy: ed.hocKy,
+                  tenBaiHoc: ed.tenBaiHoc,
+                  diem: ed.diem,
+                  ghiChu: ed.ghiChu,
+                }),
+              });
+              if (res.ok) touchedScores = true;
+            }
+            if (res.ok) {
+              editOk += 1;
+              succeededEditIds.add(ed.localId);
+            } else {
+              const d = await res.json().catch(() => ({}));
+              errors.push(d.error || `Lỗi đồng bộ: ${ed.label}`);
+            }
+          } catch {
+            errors.push(`Lỗi mạng khi đồng bộ: ${ed.label}`);
+          }
+        }
+
+        if (succeededEditIds.size > 0) {
+          updatePendingEdits((prev) =>
+            prev.filter((e) => !succeededEditIds.has(e.localId))
+          );
+          messages.push(`Đã đồng bộ ${editOk} thao tác chỉnh sửa`);
+          if (touchedStudents) setDirectorySyncVersion((v) => v + 1);
+          if (touchedAttendance) void loadAttendance();
+          if (touchedScores) void loadScores();
         }
       }
 
@@ -1132,39 +1248,52 @@ export default function AdminPortal() {
     setEditScoreNote(sc.ghiChu || "");
   };
 
-  const handleSaveScoreEdit = async (e: React.FormEvent) => {
+  const handleSaveScoreEdit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingScore) return;
     if (editScoreValue.trim() === "") {
       setFeedback({ type: "error", text: "Vui lòng nhập điểm số (0 đến 10)." });
       return;
     }
-    setSavingScoreEdit(true);
-    try {
-      const res = await fetch("/api/admin/scores", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          id: editingScore.id,
-          hocKy: editScoreSemester,
-          tenBaiHoc: editScoreLesson.trim(),
-          diem: Number(editScoreValue),
-          ghiChu: editScoreNote.trim(),
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setFeedback({ type: "error", text: data.error || "Lỗi cập nhật điểm." });
-        return;
-      }
-      setEditingScore(null);
-      setFeedback({ type: "success", text: data.message || "Đã cập nhật điểm!" });
-      void loadScores();
-    } catch {
-      setFeedback({ type: "error", text: "Lỗi kết nối khi cập nhật điểm." });
-    } finally {
-      setSavingScoreEdit(false);
+    const numScore = Math.round(Number(editScoreValue) * 100) / 100;
+    if (!Number.isFinite(numScore) || numScore < 0 || numScore > 10) {
+      setFeedback({ type: "error", text: "Điểm phải nằm trong khoảng từ 0 đến 10." });
+      return;
     }
+    const cleanLesson = editScoreLesson.trim();
+    if (!cleanLesson) {
+      setFeedback({ type: "error", text: "Vui lòng nhập tên bài học." });
+      return;
+    }
+
+    handleQueueEdit({
+      localId: `ED-SC-${editingScore.id}`,
+      kind: "score_update",
+      label: `Sửa điểm ${cleanLesson} (${editingScore.hoTen}) → ${numScore}`,
+      id: editingScore.id,
+      hocKy: editScoreSemester,
+      tenBaiHoc: cleanLesson,
+      diem: numScore,
+      ghiChu: editScoreNote.trim(),
+    });
+    setScoreList((prev) =>
+      prev.map((sc) =>
+        sc.id === editingScore.id
+          ? {
+              ...sc,
+              hocKy: editScoreSemester,
+              tenBaiHoc: cleanLesson,
+              diem: numScore,
+              ghiChu: editScoreNote.trim(),
+            }
+          : sc
+      )
+    );
+    setEditingScore(null);
+    setFeedback({
+      type: "success",
+      text: `Đã lưu tạm chỉnh sửa điểm ${numScore} (${cleanLesson}) — bấm bong bóng góc phải để đồng bộ!`,
+    });
   };
 
   const handleConfirmDeleteScore = async () => {
@@ -1763,9 +1892,9 @@ export default function AdminPortal() {
       )}
 
       <main className="mx-auto max-w-4xl space-y-4 px-3 py-4 sm:space-y-6 sm:px-4 sm:py-6">
-        {/* Popup thông báo nổi (có nút X tắt liền hoặc tự tắt sau 3 giây) */}
+        {/* Popup thông báo nổi (luôn nằm trên mọi modal, có nút X tắt liền hoặc tự tắt sau 3 giây) */}
         {feedback && (
-          <div className="fixed left-1/2 top-16 z-50 !m-0 w-[calc(100%-1.5rem)] max-w-md -translate-x-1/2 sm:top-20">
+          <div className="fixed left-1/2 top-16 z-[70] !m-0 w-[calc(100%-1.5rem)] max-w-md -translate-x-1/2 sm:top-20">
             <div
               className={`flex items-start justify-between gap-3 rounded-2xl border px-4 py-3 text-sm font-semibold shadow-2xl backdrop-blur ${
                 feedback.type === "success"
@@ -1794,6 +1923,8 @@ export default function AdminPortal() {
           <StudentDirectoryPanel
             tiniStudentBaseUrl={siteSettings.tiniStudentBaseUrl}
             canUseAiImport={isSuperAdmin}
+            onQueueEdit={handleQueueEdit}
+            syncVersion={directorySyncVersion}
           />
         )}
 
@@ -2578,13 +2709,13 @@ export default function AdminPortal() {
           </div>
         )}
 
-        {/* BONG BÓNG TRÒN KIỂU MESSENGER GÓC PHẢI MÀN HÌNH + BADGE SỐ NHỎ ĐỎ (GỘP ĐIỂM DANH + ĐIỂM + BÀI HỌC) */}
+        {/* BONG BÓNG TRÒN KIỂU MESSENGER GÓC PHẢI MÀN HÌNH + BADGE SỐ NHỎ ĐỎ (GỘP ĐIỂM DANH + ĐIỂM + BÀI HỌC + SỬA) */}
         {totalPendingCount > 0 && (
           <button
             type="button"
             onClick={() => setShowQueueDrawer(true)}
             title={`Có ${totalPendingCount} mục lưu tạm chờ đồng bộ lên hệ thống`}
-            className="fixed bottom-5 right-4 z-40 !m-0 flex h-14 w-14 items-center justify-center rounded-full bg-gradient-to-br from-blue-500 to-blue-700 text-white shadow-xl ring-4 ring-blue-500/20 transition hover:scale-105 active:scale-95 sm:bottom-6 sm:right-6"
+            className="fixed bottom-5 right-4 z-[60] !m-0 flex h-14 w-14 items-center justify-center rounded-full bg-gradient-to-br from-blue-500 to-blue-700 text-white shadow-xl ring-4 ring-blue-500/20 transition hover:scale-105 active:scale-95 sm:bottom-6 sm:right-6"
           >
             <CloudUpload className="h-6 w-6" />
             <span className="absolute -right-1 -top-1 flex h-6 min-w-[24px] items-center justify-center rounded-full bg-red-500 px-1.5 text-[11px] font-extrabold text-white shadow-md ring-2 ring-white">
@@ -2593,9 +2724,9 @@ export default function AdminPortal() {
           </button>
         )}
 
-        {/* POPUP / DRAWER DANH SÁCH LƯU TẠM (ĐIỂM DANH + ĐIỂM BÀI HỌC + BÀI HỌC MỚI) & NÚT ĐỒNG BỘ 1 LẦN */}
+        {/* POPUP / DRAWER DANH SÁCH LƯU TẠM (ĐIỂM DANH + ĐIỂM BÀI HỌC + BÀI HỌC MỚI + CHỈNH SỬA) & NÚT ĐỒNG BỘ 1 LẦN */}
         {showQueueDrawer && (
-          <div className="fixed inset-0 z-50 !m-0 flex items-end justify-center bg-slate-900/60 p-0 backdrop-blur-sm sm:items-center sm:p-4">
+          <div className="fixed inset-0 z-[65] !m-0 flex items-end justify-center bg-slate-900/60 p-0 backdrop-blur-sm sm:items-center sm:p-4">
             <div className="flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl bg-white pb-[env(safe-area-inset-bottom)] shadow-2xl sm:rounded-3xl sm:pb-0">
               <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
                 <div className="flex items-center gap-2.5">
@@ -2621,6 +2752,42 @@ export default function AdminPortal() {
               </div>
 
               <div className="flex-1 space-y-4 overflow-y-auto p-4">
+                {/* 0. Thao tác chỉnh sửa lưu tạm */}
+                {pendingEdits.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-extrabold uppercase tracking-wider text-blue-700">
+                      Thao tác chỉnh sửa ({pendingEdits.length})
+                    </div>
+                    {pendingEdits.map((item) => (
+                      <div
+                        key={item.localId}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-blue-200 bg-blue-50/50 px-3 py-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-extrabold text-slate-900">
+                            {item.label}
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            {item.kind === "score_update"
+                              ? "Sửa điểm bài học"
+                              : item.kind === "attendance_upsert"
+                              ? "Sửa điểm danh theo ngày"
+                              : "Sửa thông tin thiếu nhi"}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleRemovePendingEdit(item.localId)}
+                          className="rounded-lg p-1 text-red-500 hover:bg-red-50"
+                          title="Hủy thao tác sửa này"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 {/* 1. Bài học mới chờ đồng bộ */}
                 {pendingLessons.length > 0 && (
                   <div className="space-y-1.5">
@@ -2752,6 +2919,7 @@ export default function AdminPortal() {
                     updatePendingQueue(() => []);
                     updatePendingScores(() => []);
                     updatePendingLessons(() => []);
+                    updatePendingEdits(() => []);
                     setShowQueueDrawer(false);
                   }}
                   disabled={syncingQueue}

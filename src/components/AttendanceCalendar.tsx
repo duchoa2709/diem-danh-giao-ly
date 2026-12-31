@@ -8,6 +8,13 @@ interface AttendanceCalendarProps {
   classNameLabel?: string;
   records: CatechismAttendance[];
   scheduleConfig?: AttendanceScheduleConfig;
+  editable?: boolean;
+  selectedDate?: string | null;
+  onSelectDate?: (info: {
+    dateStr: string;
+    record?: CatechismAttendance;
+    holidayReason?: string;
+  }) => void;
 }
 
 function getTodayVietnam(): string {
@@ -27,6 +34,9 @@ export default function AttendanceCalendar({
   classNameLabel,
   records,
   scheduleConfig,
+  editable = false,
+  selectedDate = null,
+  onSelectDate,
 }: AttendanceCalendarProps) {
   const todayStr = useMemo(() => getTodayVietnam(), []);
   const [initYear, initMonth] = todayStr.split("-").map(Number);
@@ -226,11 +236,40 @@ export default function AttendanceCalendar({
             );
           }
 
+          const isSelected = editable && selectedDate === c.dateStr;
           return (
             <div
               key={c.dateStr}
+              role={editable ? "button" : undefined}
+              tabIndex={editable ? 0 : undefined}
+              onClick={
+                editable && onSelectDate
+                  ? () =>
+                      onSelectDate({
+                        dateStr: c.dateStr,
+                        record: c.record,
+                        holidayReason: c.holidayReason,
+                      })
+                  : undefined
+              }
+              onKeyDown={
+                editable && onSelectDate
+                  ? (e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        onSelectDate({
+                          dateStr: c.dateStr,
+                          record: c.record,
+                          holidayReason: c.holidayReason,
+                        });
+                      }
+                    }
+                  : undefined
+              }
               title={
-                c.holidayReason
+                editable
+                  ? `Bấm để sửa điểm danh ngày ${c.day}/${viewMonth}/${viewYear}`
+                  : c.holidayReason
                   ? `Có lịch nghỉ: ${c.holidayReason}`
                   : c.record
                   ? `${c.record.trangThai} (${c.record.gio})`
@@ -239,7 +278,13 @@ export default function AttendanceCalendar({
                   : ""
               }
               className={`flex min-h-[46px] flex-col items-center justify-between rounded-xl border p-1 transition sm:min-h-[54px] sm:p-1.5 ${
-                c.holidayReason
+                editable
+                  ? "cursor-pointer hover:border-blue-400 hover:bg-blue-50/50 active:scale-95"
+                  : ""
+              } ${
+                isSelected
+                  ? "border-blue-600 bg-blue-50 ring-2 ring-blue-500"
+                  : c.holidayReason
                   ? "border-amber-300 bg-amber-50/60"
                   : c.isToday
                   ? "border-blue-500 bg-blue-50/40 ring-1 ring-blue-400"

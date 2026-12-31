@@ -463,6 +463,141 @@ export async function addCatechismAttendanceBatch(
   return records.length;
 }
 
+export async function upsertCatechismAttendance(
+  record: CatechismAttendance
+): Promise<CatechismAttendance> {
+  const codeUpper = record.maThe.trim().toUpperCase();
+  const targetDate = record.ngay.trim();
+  invalidateDatabaseCache();
+  const mode = getStorageMode();
+  if (mode === "google-apps-script") {
+    return await callAppsScript<CatechismAttendance>("upsertAttendance", {
+      record,
+    });
+  }
+  if (mode === "google-sheets-api") {
+    const db = await readGoogleSheetsApi();
+    const idx = db.catechismAttendance.findIndex(
+      (a) =>
+        a.ngay.trim() === targetDate &&
+        a.maThe.trim().toUpperCase() === codeUpper
+    );
+    const saved =
+      idx >= 0 ? { ...record, id: db.catechismAttendance[idx].id } : record;
+    if (idx >= 0) {
+      db.catechismAttendance[idx] = saved;
+    } else {
+      db.catechismAttendance.unshift(saved);
+    }
+    const sheets = getSheetsClient();
+    const spreadsheetId = process.env.GOOGLE_SHEET_ID!;
+    await sheets.spreadsheets.values.clear({
+      spreadsheetId,
+      range: "DiemDanhGiaoLy!A2:H",
+    });
+    await sheets.spreadsheets.values.update({
+      spreadsheetId,
+      range: "DiemDanhGiaoLy!A2:H",
+      valueInputOption: "RAW",
+      requestBody: {
+        values: db.catechismAttendance.map((r) => [
+          sanitizeSheetCell(r.id),
+          sanitizeSheetCell(r.ngay),
+          sanitizeSheetCell(r.gio),
+          sanitizeSheetCell(r.maThe),
+          sanitizeSheetCell(r.hoTen),
+          sanitizeSheetCell(r.lop),
+          sanitizeSheetCell(r.trangThai),
+          sanitizeSheetCell(r.nguoiDiemDanh),
+        ]),
+      },
+    });
+    return saved;
+  }
+
+  const db = await readLocalDb();
+  const idx = db.catechismAttendance.findIndex(
+    (a) =>
+      a.ngay.trim() === targetDate &&
+      a.maThe.trim().toUpperCase() === codeUpper
+  );
+  const saved =
+    idx >= 0 ? { ...record, id: db.catechismAttendance[idx].id } : record;
+  if (idx >= 0) {
+    db.catechismAttendance[idx] = saved;
+  } else {
+    db.catechismAttendance.unshift(saved);
+  }
+  await writeLocalDb(db);
+  return saved;
+}
+
+export async function deleteCatechismAttendance(
+  maThe: string,
+  ngay: string
+): Promise<boolean> {
+  const codeUpper = maThe.trim().toUpperCase();
+  const targetDate = ngay.trim();
+  invalidateDatabaseCache();
+  const mode = getStorageMode();
+  if (mode === "google-apps-script") {
+    return await callAppsScript<boolean>("deleteAttendance", {
+      maThe: maThe.trim(),
+      ngay: targetDate,
+    });
+  }
+  if (mode === "google-sheets-api") {
+    const db = await readGoogleSheetsApi();
+    const filtered = db.catechismAttendance.filter(
+      (a) =>
+        !(
+          a.ngay.trim() === targetDate &&
+          a.maThe.trim().toUpperCase() === codeUpper
+        )
+    );
+    if (filtered.length === db.catechismAttendance.length) return false;
+    const sheets = getSheetsClient();
+    const spreadsheetId = process.env.GOOGLE_SHEET_ID!;
+    await sheets.spreadsheets.values.clear({
+      spreadsheetId,
+      range: "DiemDanhGiaoLy!A2:H",
+    });
+    if (filtered.length > 0) {
+      await sheets.spreadsheets.values.update({
+        spreadsheetId,
+        range: "DiemDanhGiaoLy!A2:H",
+        valueInputOption: "RAW",
+        requestBody: {
+          values: filtered.map((r) => [
+            sanitizeSheetCell(r.id),
+            sanitizeSheetCell(r.ngay),
+            sanitizeSheetCell(r.gio),
+            sanitizeSheetCell(r.maThe),
+            sanitizeSheetCell(r.hoTen),
+            sanitizeSheetCell(r.lop),
+            sanitizeSheetCell(r.trangThai),
+            sanitizeSheetCell(r.nguoiDiemDanh),
+          ]),
+        },
+      });
+    }
+    return true;
+  }
+
+  const db = await readLocalDb();
+  const before = db.catechismAttendance.length;
+  db.catechismAttendance = db.catechismAttendance.filter(
+    (a) =>
+      !(
+        a.ngay.trim() === targetDate &&
+        a.maThe.trim().toUpperCase() === codeUpper
+      )
+  );
+  if (db.catechismAttendance.length === before) return false;
+  await writeLocalDb(db);
+  return true;
+}
+
 export async function addLessonScore(record: LessonScore): Promise<LessonScore> {
   invalidateDatabaseCache();
   const mode = getStorageMode();

@@ -18,19 +18,16 @@ import {
 } from "lucide-react";
 import QrScanner from "./QrScanner";
 import AttendanceCalendar from "./AttendanceCalendar";
+import WelcomeOverlay from "./WelcomeOverlay";
 import { normalizeStudentCode } from "@/lib/student-code";
 import type { PublicSiteSettings } from "@/lib/site-settings";
 import type { StudentProfileResponse } from "@/types";
 
 interface ParentPortalProps {
   siteSettings: PublicSiteSettings;
-  storageMode: string;
 }
 
-export default function ParentPortal({
-  siteSettings,
-  storageMode,
-}: ParentPortalProps) {
+export default function ParentPortal({ siteSettings }: ParentPortalProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lastScannedCode, setLastScannedCode] = useState<string | null>(null);
@@ -194,6 +191,17 @@ export default function ParentPortal({
 
   return (
     <div className="min-h-[100dvh] bg-gradient-to-b from-blue-50/70 via-slate-50 to-slate-100 pb-[env(safe-area-inset-bottom)]">
+      {/* Lớp phủ chào mừng logo SVG & tên trang web có animation */}
+      {siteSettings.welcomeEnabled !== false && (
+        <WelcomeOverlay
+          siteName={siteSettings.siteName}
+          siteSubtitle={siteSettings.siteSubtitle}
+          logoUrl={siteSettings.logoUrl}
+          logoAnimation={siteSettings.welcomeLogoAnimation || "float"}
+          textAnimation={siteSettings.welcomeTextAnimation || "fade-up"}
+        />
+      )}
+
       {/* Thanh menu trên cùng (cố định khi cuộn) */}
       <header className="sticky top-0 z-20 border-b border-slate-200/80 bg-white/95 pt-[env(safe-area-inset-top)] shadow-sm backdrop-blur">
         <div className="mx-auto flex max-w-3xl items-center justify-between gap-2 px-3 py-2.5 sm:px-4 sm:py-3">
@@ -276,23 +284,8 @@ export default function ParentPortal({
             <QrScanner
               onScan={(code) => void lookupStudent(code)}
               autoStart={true}
-              placeholder="Nhập mã số học viên (VD: 2025065, GL001)"
+              placeholder="Nhập mã số học viên"
             />
-
-            {/* Gợi ý test nhanh */}
-            <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-slate-500">
-              <span>Thử nhanh mã mẫu:</span>
-              {["GL001", "GL002", "GL003"].map((sample) => (
-                <button
-                  key={sample}
-                  type="button"
-                  onClick={() => void lookupStudent(sample)}
-                  className="rounded-md bg-slate-100 px-2 py-0.5 font-mono font-semibold text-slate-700 hover:bg-blue-100 hover:text-blue-700"
-                >
-                  {sample}
-                </button>
-              ))}
-            </div>
           </div>
         )}
 
@@ -580,16 +573,10 @@ export default function ParentPortal({
           </div>
         )}
 
-        {/* Trạng thái kết nối cơ sở dữ liệu */}
+        {/* Chân trang */}
         <footer className="pt-4 text-center text-xs text-slate-400">
-          Nguồn dữ liệu:{" "}
-          <span className="font-semibold text-slate-600">
-            {storageMode === "google-apps-script"
-              ? "Google Trang tính (Apps Script)"
-              : storageMode === "google-sheets-api"
-              ? "Google Trang tính (API)"
-              : "Chế độ Demo Local (chưa cấu hình Google Sheets)"}
-          </span>
+          Được phát triển bởi{" "}
+          <span className="font-semibold text-slate-600">Đức Hòa</span>
         </footer>
       </main>
 

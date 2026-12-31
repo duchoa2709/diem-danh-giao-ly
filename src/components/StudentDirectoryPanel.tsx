@@ -7,8 +7,12 @@ import {
   ChevronDown,
   ExternalLink,
   Filter,
+  Pencil,
+  Plus,
   RefreshCw,
+  Save,
   Search,
+  Trash2,
   User,
   Users,
   X,
@@ -19,6 +23,8 @@ import type { Student, StudentProfileResponse } from "@/types";
 interface StudentDirectoryPanelProps {
   tiniStudentBaseUrl: string;
 }
+
+const STUDENTS_CACHE_STORAGE_KEY = "gl_students_cache_v1";
 
 function formatBirthDate(val?: string): string {
   if (!val) return "";
@@ -39,12 +45,26 @@ function formatBirthDate(val?: string): string {
   return s;
 }
 
+const EMPTY_STUDENT: Student = {
+  maThe: "",
+  tenThanh: "",
+  hoTen: "",
+  ngaySinh: "",
+  gioiTinh: "",
+  lop: "",
+  sdtPhuHuynh: "",
+};
+
 export default function StudentDirectoryPanel({
   tiniStudentBaseUrl,
 }: StudentDirectoryPanelProps) {
   const [students, setStudents] = useState<Student[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
 
   const [selectedClass, setSelectedClass] = useState<string>("ALL");
   const [searchQuery, setSearchQuery] = useState<string>("");
@@ -57,6 +77,17 @@ export default function StudentDirectoryPanel({
   const [openScoresDropdown, setOpenScoresDropdown] = useState(false);
   const [openAttendanceDropdown, setOpenAttendanceDropdown] = useState(false);
 
+  // Popup Thêm / Sửa thiếu nhi
+  const [formMode, setFormMode] = useState<"create" | "edit" | null>(null);
+  const [originalMaThe, setOriginalMaThe] = useState<string>("");
+  const [formStudent, setFormStudent] = useState<Student>(EMPTY_STUDENT);
+  const [savingForm, setSavingForm] = useState(false);
+
+  // Popup xác nhận Xóa thiếu nhi
+  const [confirmDeleteStudent, setConfirmDeleteStudent] =
+    useState<Student | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
   const loadStudents = async () => {
     setLoading(true);
     setError(null);
@@ -67,7 +98,14 @@ export default function StudentDirectoryPanel({
         setError(data.error || "Không thể tải danh sách thiếu nhi.");
         return;
       }
-      setStudents((data.students || []) as Student[]);
+      const list = (data.students || []) as Student[];
+      setStudents(list);
+      if (typeof window !== "undefined") {
+        window.localStorage.setItem(
+          STUDENTS_CACHE_STORAGE_KEY,
+          JSON.stringify(list)
+        );
+      }
     } catch {
       setError("Lỗi kết nối máy chủ khi tải danh sách thiếu nhi.");
     } finally {
@@ -78,6 +116,12 @@ export default function StudentDirectoryPanel({
   useEffect(() => {
     void loadStudents();
   }, []);
+
+  useEffect(() => {
+    if (!notice) return;
+    const t = window.setTimeout(() => setNotice(null), 3000);
+    return () => window.clearTimeout(t);
+  }, [notice]);
 
   const classOptions = useMemo(() => {
     const set = new Set<string>();
@@ -105,7 +149,9 @@ export default function StudentDirectoryPanel({
   }, [students, selectedClass, searchQuery]);
 
   const maleCount = filteredStudents.filter((s) => s.gioiTinh === "Nam").length;
-  const femaleCount = filteredStudents.filter((s) => s.gioiTinh === "Nữ").length;
+  const femaleCount = filteredStudents.filter(
+    (s) => s.gioiTinh === "Nữ"
+  ).length;
 
   const openStudentDetail = async (student: Student) => {
     setSelectedStudent(student);
@@ -127,11 +173,130 @@ export default function StudentDirectoryPanel({
     }
   };
 
+  const openCreateModal = () => {
+    setFormMode("create");
+    setOriginalMaThe("");
+    setFormStudent({
+      ...EMPTY_STUDENT,
+      lop: selectedClass !== "ALL" ? selectedClass : "",
+    });
+  };
+
+  const openEditModal = (st: Student) => {
+    setSelectedStudent(null);
+    setFormMode("edit");
+    setOriginalMaThe(st.maThe);
+    setFormStudent({
+      maThe: st.maThe,
+      tenThanh: st.tenThanh || "",
+      hoTen: st.hoTen,
+      ngaySinh: formatBirthDate(st.ngaySinh),
+      gioiTinh: st.gioiTinh || "",
+      lop: st.lop || "",
+      sdtPhuHuynh: st.sdtPhuHuynh || "",
+    });
+  };
+
+  const handleSubmitForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!formStudent.maThe.trim() || !formStudent.hoTen.trim()) {
+      setNotice({
+        type: "error",
+        text: "Vui lòng nhập đầy đủ Mã học viên và Họ tên.",
+      });
+      return;
+    }
+    setSavingForm(true);
+    try {
+      const res = await fetch("/api/admin/students", {
+        method: formMode === "edit" ? "PUT" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(
+          formMode === "edit"
+            ? { originalMaThe, student: formStudent }
+            : { student: formStudent }
+        ),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setNotice({
+          type: "error",
+          text: data.error || "Không thể lưu thông tin thiếu nhi.",
+        });
+        return;
+      }
+      setFormMode(null);
+      setNotice({
+        type: "success",
+        text: data.message || "Đã lưu thông tin thiếu nhi thành công!",
+      });
+      void loadStudents();
+    } catch {
+      setNotice({ type: "error", text: "Lỗi kết nối khi lưu thiếu nhi." });
+    } finally {
+      setSavingForm(false);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!confirmDeleteStudent) return;
+    setDeleting(true);
+    try {
+      const res = await fetch(
+        `/api/admin/students?maThe=${encodeURIComponent(
+          confirmDeleteStudent.maThe
+        )}`,
+        { method: "DELETE" }
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        setNotice({
+          type: "error",
+          text: data.error || "Không thể xóa thiếu nhi.",
+        });
+        return;
+      }
+      setConfirmDeleteStudent(null);
+      setSelectedStudent(null);
+      setNotice({
+        type: "success",
+        text: data.message || "Đã xóa thiếu nhi khỏi danh sách.",
+      });
+      void loadStudents();
+    } catch {
+      setNotice({ type: "error", text: "Lỗi kết nối khi xóa thiếu nhi." });
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   const cleanBaseUrl = tiniStudentBaseUrl.replace(/\/+$/, "");
 
   return (
     <>
-      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+      {/* Thông báo nổi ngắn */}
+      {notice && (
+        <div className="fixed left-1/2 top-16 z-50 !m-0 w-[calc(100%-1.5rem)] max-w-md -translate-x-1/2 sm:top-20">
+          <div
+            className={`flex items-center justify-between gap-2 rounded-2xl border px-4 py-3 text-xs font-bold shadow-xl backdrop-blur ${
+              notice.type === "success"
+                ? "border-emerald-200 bg-emerald-50/95 text-emerald-900"
+                : "border-red-200 bg-red-50/95 text-red-800"
+            }`}
+          >
+            <span>{notice.text}</span>
+            <button
+              type="button"
+              onClick={() => setNotice(null)}
+              className="rounded-lg p-1 opacity-70 hover:opacity-100"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
         {/* Header */}
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -155,14 +320,26 @@ export default function StudentDirectoryPanel({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => void loadStudents()}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-            Làm mới
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={openCreateModal}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-sky-700 active:scale-95"
+            >
+              <Plus className="h-4 w-4" />
+              Thêm thiếu nhi
+            </button>
+            <button
+              type="button"
+              onClick={() => void loadStudents()}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`}
+              />
+              <span className="hidden sm:inline">Làm mới</span>
+            </button>
+          </div>
         </div>
 
         {/* Bộ lọc lớp & tìm kiếm */}
@@ -215,11 +392,10 @@ export default function StudentDirectoryPanel({
             {/* Giao diện thẻ thân thiện trên điện thoại */}
             <div className="space-y-2.5 md:hidden">
               {filteredStudents.map((st, idx) => (
-                <button
+                <div
                   key={st.maThe}
-                  type="button"
                   onClick={() => void openStudentDetail(st)}
-                  className="flex w-full items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-3.5 text-left shadow-sm transition active:scale-[0.99] active:bg-sky-50"
+                  className="flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-2xl border border-slate-200 bg-white p-3.5 text-left shadow-sm transition active:scale-[0.99] active:bg-sky-50"
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -249,19 +425,42 @@ export default function StudentDirectoryPanel({
                       <span className="font-semibold text-slate-700">
                         {st.lop || "Chưa có lớp"}
                       </span>
-                      {st.ngaySinh && <span>• NS: {formatBirthDate(st.ngaySinh)}</span>}
+                      {st.ngaySinh && (
+                        <span>• NS: {formatBirthDate(st.ngaySinh)}</span>
+                      )}
                     </div>
                   </div>
-                  <span className="shrink-0 rounded-xl bg-sky-50 px-3 py-2 text-xs font-bold text-sky-700">
-                    Hồ sơ
-                  </span>
-                </button>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openEditModal(st);
+                      }}
+                      className="rounded-xl border border-slate-200 bg-slate-50 p-2 text-slate-600 hover:bg-slate-100"
+                      title="Sửa"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setConfirmDeleteStudent(st);
+                      }}
+                      className="rounded-xl border border-red-200 bg-red-50 p-2 text-red-600 hover:bg-red-100"
+                      title="Xóa"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
               ))}
             </div>
 
             {/* Giao diện bảng trên Tablet / PC */}
             <div className="hidden overflow-x-auto rounded-xl border border-slate-200 md:block">
-              <table className="w-full min-w-[640px] text-left text-xs">
+              <table className="w-full min-w-[660px] text-left text-xs">
                 <thead className="bg-slate-100 text-[11px] font-bold uppercase text-slate-600">
                   <tr>
                     <th className="w-10 px-3 py-2.5 text-center">#</th>
@@ -270,7 +469,7 @@ export default function StudentDirectoryPanel({
                     <th className="px-3 py-2.5">Ngày sinh</th>
                     <th className="px-3 py-2.5">Giới tính</th>
                     <th className="px-3 py-2.5">Lớp</th>
-                    <th className="px-3 py-2.5 text-right">Chi tiết</th>
+                    <th className="px-3 py-2.5 text-right">Thao tác</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 bg-white">
@@ -319,16 +518,40 @@ export default function StudentDirectoryPanel({
                         {st.lop || "—"}
                       </td>
                       <td className="px-3 py-2.5 text-right">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void openStudentDetail(st);
-                          }}
-                          className="rounded-lg bg-sky-50 px-2.5 py-1 text-[11px] font-bold text-sky-700 hover:bg-sky-100"
-                        >
-                          Xem hồ sơ
-                        </button>
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void openStudentDetail(st);
+                            }}
+                            className="rounded-lg bg-sky-50 px-2.5 py-1 text-[11px] font-bold text-sky-700 hover:bg-sky-100"
+                          >
+                            Hồ sơ
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openEditModal(st);
+                            }}
+                            className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-100"
+                            title="Sửa thông tin"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setConfirmDeleteStudent(st);
+                            }}
+                            className="rounded-lg border border-red-200 bg-white p-1.5 text-red-600 hover:bg-red-50"
+                            title="Xóa thiếu nhi"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -338,6 +561,223 @@ export default function StudentDirectoryPanel({
           </>
         )}
       </div>
+
+      {/* POPUP THÊM / SỬA THIẾU NHI */}
+      {formMode && (
+        <div className="fixed inset-0 z-50 !m-0 flex items-end justify-center bg-slate-900/60 p-0 backdrop-blur-sm sm:items-center sm:p-4">
+          <div className="flex max-h-[92dvh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl bg-white pb-[env(safe-area-inset-bottom)] shadow-2xl sm:rounded-3xl sm:pb-0">
+            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
+              <h3 className="text-base font-extrabold text-slate-900">
+                {formMode === "edit"
+                  ? "Sửa thông tin thiếu nhi"
+                  : "Thêm thiếu nhi mới"}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setFormMode(null)}
+                className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleSubmitForm}
+              className="flex-1 space-y-3 overflow-y-auto p-5"
+            >
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-700">
+                    Mã số học viên *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={formStudent.maThe}
+                    onChange={(e) =>
+                      setFormStudent((p) => ({ ...p, maThe: e.target.value }))
+                    }
+                    placeholder="VD: 2025065"
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-xs font-bold focus:border-sky-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-700">
+                    Tên thánh
+                  </label>
+                  <input
+                    type="text"
+                    value={formStudent.tenThanh}
+                    onChange={(e) =>
+                      setFormStudent((p) => ({
+                        ...p,
+                        tenThanh: e.target.value,
+                      }))
+                    }
+                    placeholder="VD: Têrêsa, Giuse, Maria..."
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs focus:border-sky-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-bold text-slate-700">
+                  Họ và tên *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={formStudent.hoTen}
+                  onChange={(e) =>
+                    setFormStudent((p) => ({ ...p, hoTen: e.target.value }))
+                  }
+                  placeholder="VD: Nguyễn Thùy Hồng Ân"
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-semibold focus:border-sky-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-700">
+                    Ngày sinh
+                  </label>
+                  <input
+                    type="text"
+                    value={formStudent.ngaySinh || ""}
+                    onChange={(e) =>
+                      setFormStudent((p) => ({
+                        ...p,
+                        ngaySinh: e.target.value,
+                      }))
+                    }
+                    placeholder="DD/MM/YYYY"
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs focus:border-sky-500 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-700">
+                    Giới tính
+                  </label>
+                  <select
+                    value={formStudent.gioiTinh || ""}
+                    onChange={(e) =>
+                      setFormStudent((p) => ({
+                        ...p,
+                        gioiTinh: e.target.value as Student["gioiTinh"],
+                      }))
+                    }
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs focus:border-sky-500 focus:outline-none"
+                  >
+                    <option value="">-- Chọn --</option>
+                    <option value="Nam">Nam</option>
+                    <option value="Nữ">Nữ</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-700">
+                    Lớp
+                  </label>
+                  <input
+                    type="text"
+                    list="class-suggestions"
+                    value={formStudent.lop}
+                    onChange={(e) =>
+                      setFormStudent((p) => ({ ...p, lop: e.target.value }))
+                    }
+                    placeholder="VD: ẤU NHI 1B"
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs focus:border-sky-500 focus:outline-none"
+                  />
+                  <datalist id="class-suggestions">
+                    {classOptions.map((c) => (
+                      <option key={c} value={c} />
+                    ))}
+                  </datalist>
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-bold text-slate-700">
+                  SĐT phụ huynh (tùy chọn)
+                </label>
+                <input
+                  type="tel"
+                  value={formStudent.sdtPhuHuynh}
+                  onChange={(e) =>
+                    setFormStudent((p) => ({
+                      ...p,
+                      sdtPhuHuynh: e.target.value,
+                    }))
+                  }
+                  placeholder="VD: 0901234567"
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs focus:border-sky-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setFormMode(null)}
+                  className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingForm}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-5 py-2 text-xs font-bold text-white shadow-sm hover:bg-sky-700 disabled:opacity-60"
+                >
+                  <Save className="h-4 w-4" />
+                  {savingForm ? "Đang lưu..." : "Lưu"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* POPUP XÁC NHẬN XÓA THIẾU NHI */}
+      {confirmDeleteStudent && (
+        <div className="fixed inset-0 z-50 !m-0 flex items-end justify-center bg-slate-900/60 p-0 backdrop-blur-sm sm:items-center sm:p-4">
+          <div className="w-full max-w-sm rounded-t-3xl bg-white p-6 pb-[calc(1.5rem+env(safe-area-inset-bottom))] text-center shadow-2xl sm:rounded-3xl sm:pb-6">
+            <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-red-100 text-red-600">
+              <Trash2 className="h-6 w-6" />
+            </div>
+            <h3 className="text-base font-extrabold text-slate-900">
+              Xác nhận xóa thiếu nhi?
+            </h3>
+            <p className="mt-1.5 text-xs text-slate-600">
+              Bạn có chắc muốn xóa em{" "}
+              <strong>
+                {confirmDeleteStudent.tenThanh
+                  ? `${confirmDeleteStudent.tenThanh} `
+                  : ""}
+                {confirmDeleteStudent.hoTen}
+              </strong>{" "}
+              (Mã <span className="font-mono font-bold">{confirmDeleteStudent.maThe}</span>) khỏi danh sách không?
+            </p>
+            <div className="mt-5 flex gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteStudent(null)}
+                disabled={deleting}
+                className="flex-1 rounded-xl border border-slate-300 bg-white py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmDelete()}
+                disabled={deleting}
+                className="flex-1 rounded-xl bg-red-600 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-red-700 disabled:opacity-60"
+              >
+                {deleting ? "Đang xóa..." : "Xóa"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* POPUP XEM HỒ SƠ CHI TIẾT THIẾU NHI (Bottom sheet trên điện thoại) */}
       {selectedStudent && (
@@ -359,13 +799,31 @@ export default function StudentDirectoryPanel({
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={() => setSelectedStudent(null)}
-                className="rounded-xl p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-              >
-                <X className="h-5 w-5" />
-              </button>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => openEditModal(selectedStudent)}
+                  className="rounded-xl p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                  title="Sửa thông tin"
+                >
+                  <Pencil className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteStudent(selectedStudent)}
+                  className="rounded-xl p-2 text-red-500 hover:bg-red-50"
+                  title="Xóa thiếu nhi"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedStudent(null)}
+                  className="rounded-xl p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
             </div>
 
             <div className="flex-1 space-y-4 overflow-y-auto p-5">

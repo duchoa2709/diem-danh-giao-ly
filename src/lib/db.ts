@@ -717,3 +717,118 @@ export async function upsertStudents(students: Student[]): Promise<number> {
   await writeLocalDb(db);
   return cleaned.length;
 }
+
+export async function updateStudentRecord(
+  originalMaThe: string,
+  student: Student
+): Promise<Student | null> {
+  const origUpper = originalMaThe.trim().toUpperCase();
+  const cleaned: Student = {
+    maThe: student.maThe.trim(),
+    tenThanh: (student.tenThanh || "").trim(),
+    hoTen: student.hoTen.trim(),
+    ngaySinh: (student.ngaySinh || "").trim(),
+    gioiTinh: (student.gioiTinh || "") as Student["gioiTinh"],
+    lop: (student.lop || "").trim(),
+    sdtPhuHuynh: (student.sdtPhuHuynh || "").trim(),
+  };
+
+  invalidateDatabaseCache();
+  const mode = getStorageMode();
+  if (mode === "google-apps-script") {
+    return await callAppsScript<Student | null>("updateStudent", {
+      originalMaThe,
+      student: cleaned,
+    });
+  }
+  if (mode === "google-sheets-api") {
+    const db = await readGoogleSheetsApi();
+    const idx = db.students.findIndex(
+      (s) => s.maThe.trim().toUpperCase() === origUpper
+    );
+    if (idx === -1) return null;
+    db.students[idx] = cleaned;
+    const sheets = getSheetsClient();
+    const spreadsheetId = process.env.GOOGLE_SHEET_ID!;
+    await sheets.spreadsheets.values.clear({
+      spreadsheetId,
+      range: "ThieuNhi!A2:G",
+    });
+    await sheets.spreadsheets.values.update({
+      spreadsheetId,
+      range: "ThieuNhi!A2:G",
+      valueInputOption: "USER_ENTERED",
+      requestBody: {
+        values: db.students.map((s) => [
+          sanitizeSheetCell(s.maThe),
+          sanitizeSheetCell(s.tenThanh),
+          sanitizeSheetCell(s.hoTen),
+          sanitizeSheetCell(s.ngaySinh || ""),
+          sanitizeSheetCell(s.gioiTinh || ""),
+          sanitizeSheetCell(s.lop),
+          sanitizeSheetCell(s.sdtPhuHuynh),
+        ]),
+      },
+    });
+    return cleaned;
+  }
+
+  const db = await readLocalDb();
+  const idx = db.students.findIndex(
+    (s) => s.maThe.trim().toUpperCase() === origUpper
+  );
+  if (idx === -1) return null;
+  db.students[idx] = cleaned;
+  await writeLocalDb(db);
+  return cleaned;
+}
+
+export async function deleteStudentRecord(maThe: string): Promise<boolean> {
+  const targetUpper = maThe.trim().toUpperCase();
+  invalidateDatabaseCache();
+  const mode = getStorageMode();
+  if (mode === "google-apps-script") {
+    return await callAppsScript<boolean>("deleteStudent", { maThe });
+  }
+  if (mode === "google-sheets-api") {
+    const db = await readGoogleSheetsApi();
+    const filtered = db.students.filter(
+      (s) => s.maThe.trim().toUpperCase() !== targetUpper
+    );
+    if (filtered.length === db.students.length) return false;
+    const sheets = getSheetsClient();
+    const spreadsheetId = process.env.GOOGLE_SHEET_ID!;
+    await sheets.spreadsheets.values.clear({
+      spreadsheetId,
+      range: "ThieuNhi!A2:G",
+    });
+    if (filtered.length > 0) {
+      await sheets.spreadsheets.values.update({
+        spreadsheetId,
+        range: "ThieuNhi!A2:G",
+        valueInputOption: "USER_ENTERED",
+        requestBody: {
+          values: filtered.map((s) => [
+            sanitizeSheetCell(s.maThe),
+            sanitizeSheetCell(s.tenThanh),
+            sanitizeSheetCell(s.hoTen),
+            sanitizeSheetCell(s.ngaySinh || ""),
+            sanitizeSheetCell(s.gioiTinh || ""),
+            sanitizeSheetCell(s.lop),
+            sanitizeSheetCell(s.sdtPhuHuynh),
+          ]),
+        },
+      });
+    }
+    return true;
+  }
+
+  const db = await readLocalDb();
+  const before = db.students.length;
+  db.students = db.students.filter(
+    (s) => s.maThe.trim().toUpperCase() !== targetUpper
+  );
+  if (db.students.length === before) return false;
+  await writeLocalDb(db);
+  return true;
+}

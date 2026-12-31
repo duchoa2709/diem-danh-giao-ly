@@ -5,11 +5,42 @@ import { getDataFilePath } from "./data-dir";
 
 const SITE_SETTINGS_PATH = getDataFilePath("site-settings.json");
 
+export type WelcomeLogoAnimation =
+  | "float"
+  | "pulse"
+  | "zoom"
+  | "spin-slow"
+  | "bounce";
+
+export type WelcomeTextAnimation =
+  | "fade-up"
+  | "glow"
+  | "slide-in"
+  | "typing";
+
+const VALID_LOGO_ANIMS: WelcomeLogoAnimation[] = [
+  "float",
+  "pulse",
+  "zoom",
+  "spin-slow",
+  "bounce",
+];
+
+const VALID_TEXT_ANIMS: WelcomeTextAnimation[] = [
+  "fade-up",
+  "glow",
+  "slide-in",
+  "typing",
+];
+
 export interface PublicSiteSettings {
   siteName: string;
   siteSubtitle: string;
   logoUrl: string;
   tiniStudentBaseUrl: string;
+  welcomeEnabled: boolean;
+  welcomeLogoAnimation: WelcomeLogoAnimation;
+  welcomeTextAnimation: WelcomeTextAnimation;
 }
 
 export interface SiteSettings extends PublicSiteSettings {
@@ -23,9 +54,24 @@ export function getDefaultSiteSettings(): SiteSettings {
     siteSubtitle: "Điểm danh QR & Tra cứu phụ huynh",
     logoUrl: "",
     tiniStudentBaseUrl: "https://tini.thongtinxuanloc.com/hv/thaixuan",
+    welcomeEnabled: true,
+    welcomeLogoAnimation: "float",
+    welcomeTextAnimation: "fade-up",
     googleAppsScriptUrl: "",
     geminiApiKey: "",
   };
+}
+
+export function normalizeLogoAnimation(val: unknown): WelcomeLogoAnimation {
+  return VALID_LOGO_ANIMS.includes(val as WelcomeLogoAnimation)
+    ? (val as WelcomeLogoAnimation)
+    : "float";
+}
+
+export function normalizeTextAnimation(val: unknown): WelcomeTextAnimation {
+  return VALID_TEXT_ANIMS.includes(val as WelcomeTextAnimation)
+    ? (val as WelcomeTextAnimation)
+    : "fade-up";
 }
 
 export function toPublicSiteSettings(s: SiteSettings): PublicSiteSettings {
@@ -34,6 +80,9 @@ export function toPublicSiteSettings(s: SiteSettings): PublicSiteSettings {
     siteSubtitle: s.siteSubtitle,
     logoUrl: s.logoUrl,
     tiniStudentBaseUrl: s.tiniStudentBaseUrl,
+    welcomeEnabled: s.welcomeEnabled,
+    welcomeLogoAnimation: s.welcomeLogoAnimation,
+    welcomeTextAnimation: s.welcomeTextAnimation,
   };
 }
 
@@ -49,6 +98,12 @@ export function readSiteSettingsSync(): SiteSettings {
       tiniStudentBaseUrl:
         parsed.tiniStudentBaseUrl?.trim().replace(/\/+$/, "") ||
         defaults.tiniStudentBaseUrl,
+      welcomeEnabled:
+        typeof parsed.welcomeEnabled === "boolean"
+          ? parsed.welcomeEnabled
+          : defaults.welcomeEnabled,
+      welcomeLogoAnimation: normalizeLogoAnimation(parsed.welcomeLogoAnimation),
+      welcomeTextAnimation: normalizeTextAnimation(parsed.welcomeTextAnimation),
       googleAppsScriptUrl:
         typeof parsed.googleAppsScriptUrl === "string"
           ? parsed.googleAppsScriptUrl.trim()
@@ -69,7 +124,6 @@ let remoteSettingsCache: { data: Partial<PublicSiteSettings>; at: number } | nul
 export async function readSiteSettings(): Promise<SiteSettings> {
   const local = readSiteSettingsSync();
 
-  // BUG-03: Nếu đã kết nối Google Apps Script, ưu tiên đọc cấu hình công khai (Tên/Logo/Link TINI) từ sheet CauHinh
   try {
     if (
       remoteSettingsCache &&
@@ -82,16 +136,27 @@ export async function readSiteSettings(): Promise<SiteSettings> {
       "site_settings"
     );
     if (remote) {
-      remoteSettingsCache = { data: remote, at: Date.now() };
-      return {
-        ...local,
+      const normalizedRemote: Partial<PublicSiteSettings> = {
         siteName: remote.siteName?.trim() || local.siteName,
         siteSubtitle: remote.siteSubtitle?.trim() || local.siteSubtitle,
-        logoUrl: typeof remote.logoUrl === "string" ? remote.logoUrl : local.logoUrl,
+        logoUrl:
+          typeof remote.logoUrl === "string" ? remote.logoUrl : local.logoUrl,
         tiniStudentBaseUrl:
           remote.tiniStudentBaseUrl?.trim().replace(/\/+$/, "") ||
           local.tiniStudentBaseUrl,
+        welcomeEnabled:
+          typeof remote.welcomeEnabled === "boolean"
+            ? remote.welcomeEnabled
+            : local.welcomeEnabled,
+        welcomeLogoAnimation: normalizeLogoAnimation(
+          remote.welcomeLogoAnimation ?? local.welcomeLogoAnimation
+        ),
+        welcomeTextAnimation: normalizeTextAnimation(
+          remote.welcomeTextAnimation ?? local.welcomeTextAnimation
+        ),
       };
+      remoteSettingsCache = { data: normalizedRemote, at: Date.now() };
+      return { ...local, ...normalizedRemote };
     }
   } catch {
     // fallback local
@@ -112,7 +177,6 @@ export async function writeSiteSettings(settings: SiteSettings): Promise<void> {
     // ignore read-only fs on serverless
   }
 
-  // BUG-03: Đồng bộ phần cấu hình không bí mật (Tên/Logo/Link TINI) lên sheet CauHinh (KHÔNG lưu API Key lên sheet)
   const publicPart = toPublicSiteSettings(settings);
   remoteSettingsCache = { data: publicPart, at: Date.now() };
   try {

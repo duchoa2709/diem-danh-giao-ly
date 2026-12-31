@@ -10,6 +10,8 @@ import {
   ChevronDown,
   ClipboardCheck,
   CloudUpload,
+  Eye,
+  EyeOff,
   FileSpreadsheet,
   GraduationCap,
   Lock,
@@ -79,6 +81,9 @@ export default function AdminPortal() {
     siteSubtitle: "Điểm danh QR & Tra cứu phụ huynh",
     logoUrl: "",
     tiniStudentBaseUrl: "https://tini.thongtinxuanloc.com/hv/thaixuan",
+    welcomeEnabled: true,
+    welcomeLogoAnimation: "float",
+    welcomeTextAnimation: "fade-up",
     googleAppsScriptUrl: "",
     geminiApiKey: "",
   });
@@ -86,6 +91,7 @@ export default function AdminPortal() {
   // Login form state
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [showLoginPassword, setShowLoginPassword] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [loggingIn, setLoggingIn] = useState(false);
 
@@ -832,14 +838,28 @@ export default function AdminPortal() {
               <label className="mb-1 block text-xs font-semibold text-slate-700">
                 Mật khẩu
               </label>
-              <input
-                type="password"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••"
-                className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
-              />
+              <div className="relative">
+                <input
+                  type={showLoginPassword ? "text" : "password"}
+                  required
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••"
+                  className="w-full rounded-xl border border-slate-300 py-2.5 pl-3.5 pr-10 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowLoginPassword((v) => !v)}
+                  aria-label={showLoginPassword ? "Ẩn mật khẩu" : "Hiện mật khẩu"}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-slate-400 hover:text-slate-700"
+                >
+                  {showLoginPassword ? (
+                    <EyeOff className="h-4 w-4" />
+                  ) : (
+                    <Eye className="h-4 w-4" />
+                  )}
+                </button>
+              </div>
             </div>
 
             <button
@@ -936,7 +956,7 @@ export default function AdminPortal() {
               </button>
 
               {showNotifDropdown && (
-                <div className="absolute right-0 mt-2 w-72 origin-top-right overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl ring-1 ring-slate-900/5 sm:w-80">
+                <div className="fixed inset-x-3 top-16 z-50 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl ring-1 ring-slate-900/5 sm:absolute sm:inset-x-auto sm:right-0 sm:top-auto sm:mt-2 sm:w-80 sm:origin-top-right">
                   <div className="flex items-center justify-between border-b border-slate-100 px-3.5 py-2.5">
                     <span className="text-xs font-extrabold text-slate-800">
                       Thông báo gần đây ({notificationHistory.length})

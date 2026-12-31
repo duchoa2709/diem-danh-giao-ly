@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { getAdminSession } from "@/lib/auth";
 import {
   getDefaultSiteSettings,
+  normalizeLogoAnimation,
+  normalizeTextAnimation,
   readSiteSettings,
   toPublicSiteSettings,
   writeSiteSettings,
@@ -57,8 +59,12 @@ export async function PUT(request: Request) {
       siteSubtitle?: string;
       logoUrl?: string;
       tiniStudentBaseUrl?: string;
+      welcomeEnabled?: boolean;
+      welcomeLogoAnimation?: string;
+      welcomeTextAnimation?: string;
       googleAppsScriptUrl?: string;
       geminiApiKey?: string;
+      testConnections?: boolean;
       reset?: boolean;
     }>(request);
     if (!body) {
@@ -98,6 +104,18 @@ export async function PUT(request: Request) {
       body.tiniStudentBaseUrl.trim()
         ? body.tiniStudentBaseUrl.trim().replace(/\/+$/, "")
         : current.tiniStudentBaseUrl;
+    const welcomeEnabled =
+      typeof body.welcomeEnabled === "boolean"
+        ? body.welcomeEnabled
+        : current.welcomeEnabled;
+    const welcomeLogoAnimation =
+      body.welcomeLogoAnimation !== undefined
+        ? normalizeLogoAnimation(body.welcomeLogoAnimation)
+        : current.welcomeLogoAnimation;
+    const welcomeTextAnimation =
+      body.welcomeTextAnimation !== undefined
+        ? normalizeTextAnimation(body.welcomeTextAnimation)
+        : current.welcomeTextAnimation;
     const googleAppsScriptUrl =
       typeof body.googleAppsScriptUrl === "string"
         ? body.googleAppsScriptUrl.trim()
@@ -119,6 +137,9 @@ export async function PUT(request: Request) {
       siteSubtitle,
       logoUrl,
       tiniStudentBaseUrl,
+      welcomeEnabled,
+      welcomeLogoAnimation,
+      welcomeTextAnimation,
       googleAppsScriptUrl,
       geminiApiKey,
     };
@@ -130,15 +151,23 @@ export async function PUT(request: Request) {
       gemini?: { ok: boolean; message: string };
     } = {};
 
-    if (typeof body.googleAppsScriptUrl === "string") {
-      if (!googleAppsScriptUrl) {
+    const effectiveSheetsUrl =
+      process.env.GOOGLE_APPS_SCRIPT_URL?.trim() || googleAppsScriptUrl;
+    const effectiveGeminiKey =
+      process.env.GEMINI_API_KEY?.trim() || geminiApiKey;
+
+    if (
+      body.testConnections ||
+      typeof body.googleAppsScriptUrl === "string"
+    ) {
+      if (!effectiveSheetsUrl) {
         checks.googleSheets = {
           ok: true,
-          message: "Đã chuyển về chế độ Demo Local (chưa gắn link Google Trang tính).",
+          message: "Đang chạy chế độ Demo Local (chưa đặt GOOGLE_APPS_SCRIPT_URL).",
         };
       } else {
         try {
-          const testRes = await fetch(googleAppsScriptUrl, {
+          const testRes = await fetch(effectiveSheetsUrl, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -198,11 +227,14 @@ export async function PUT(request: Request) {
       }
     }
 
-    if (typeof body.geminiApiKey === "string" && geminiApiKey) {
+    if (
+      (body.testConnections || typeof body.geminiApiKey === "string") &&
+      effectiveGeminiKey
+    ) {
       try {
         const gRes = await fetch(
           `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(
-            geminiApiKey
+            effectiveGeminiKey
           )}`,
           { cache: "no-store" }
         );

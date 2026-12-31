@@ -277,6 +277,44 @@ function doPost(e) {
         }
         return jsonResponse({ ok: true, data: { count: list.length } });
       }
+      if (action === "updateStudent") {
+        var origCode = String(payload.originalMaThe || "").trim().toUpperCase();
+        var stUpd = payload.student || {};
+        var stSheetUpd = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("ThieuNhi");
+        var stRowsUpd = readRows(stSheetUpd);
+        var updatedSt = null;
+        for (var uIdx = 0; uIdx < stRowsUpd.length; uIdx++) {
+          if (String(stRowsUpd[uIdx][0] || "").trim().toUpperCase() === origCode) {
+            var nextRow = [
+              sanitizeCell(stUpd.maThe || stRowsUpd[uIdx][0]),
+              sanitizeCell(stUpd.tenThanh !== undefined ? stUpd.tenThanh : stRowsUpd[uIdx][1]),
+              sanitizeCell(stUpd.hoTen || stRowsUpd[uIdx][2]),
+              sanitizeCell(stUpd.ngaySinh !== undefined ? stUpd.ngaySinh : stRowsUpd[uIdx][3]),
+              sanitizeCell(stUpd.gioiTinh !== undefined ? stUpd.gioiTinh : stRowsUpd[uIdx][4]),
+              sanitizeCell(stUpd.lop !== undefined ? stUpd.lop : stRowsUpd[uIdx][5]),
+              sanitizeCell(stUpd.sdtPhuHuynh !== undefined ? stUpd.sdtPhuHuynh : stRowsUpd[uIdx][6]),
+            ];
+            stSheetUpd.getRange(uIdx + 2, 1, 1, 7).setValues([nextRow]);
+            updatedSt = stUpd;
+            break;
+          }
+        }
+        return jsonResponse({ ok: true, data: updatedSt });
+      }
+      if (action === "deleteStudent") {
+        var delCode = String(payload.maThe || "").trim().toUpperCase();
+        var stSheetDel = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("ThieuNhi");
+        var stRowsDel = readRows(stSheetDel);
+        var wasDeleted = false;
+        for (var dIdx = stRowsDel.length - 1; dIdx >= 0; dIdx--) {
+          if (String(stRowsDel[dIdx][0] || "").trim().toUpperCase() === delCode) {
+            stSheetDel.deleteRow(dIdx + 2);
+            wasDeleted = true;
+            break;
+          }
+        }
+        return jsonResponse({ ok: true, data: wasDeleted });
+      }
 
       return jsonResponse({ ok: false, error: "Action không hợp lệ: " + action });
     } finally {

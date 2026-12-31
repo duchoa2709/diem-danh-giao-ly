@@ -1,16 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import {
-  CheckCircle2,
-  Eye,
-  EyeOff,
-  FileSpreadsheet,
-  KeyRound,
-  Link2,
-  Save,
-  XCircle,
-} from "lucide-react";
+import { CheckCircle2, Link2, Save, XCircle } from "lucide-react";
 import type { SiteSettings } from "@/lib/site-settings";
 
 interface CheckResult {
@@ -39,11 +30,6 @@ export default function IntegrationsSettingsPanel({
   const [tiniStudentBaseUrl, setTiniStudentBaseUrl] = useState(
     settings.tiniStudentBaseUrl || "https://tini.thongtinxuanloc.com/hv/thaixuan"
   );
-  const [googleAppsScriptUrl, setGoogleAppsScriptUrl] = useState(
-    settings.googleAppsScriptUrl || ""
-  );
-  const [geminiApiKey, setGeminiApiKey] = useState(settings.geminiApiKey || "");
-  const [showGeminiKey, setShowGeminiKey] = useState(false);
   const [saving, setSaving] = useState(false);
   const [checkResults, setCheckResults] = useState<{
     googleSheets?: CheckResult;
@@ -54,8 +40,6 @@ export default function IntegrationsSettingsPanel({
     setTiniStudentBaseUrl(
       settings.tiniStudentBaseUrl || "https://tini.thongtinxuanloc.com/hv/thaixuan"
     );
-    setGoogleAppsScriptUrl(settings.googleAppsScriptUrl || "");
-    setGeminiApiKey(settings.geminiApiKey || "");
   }, [settings]);
 
   const handleSave = async (e: React.FormEvent) => {
@@ -68,15 +52,14 @@ export default function IntegrationsSettingsPanel({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           tiniStudentBaseUrl: tiniStudentBaseUrl.trim(),
-          googleAppsScriptUrl: googleAppsScriptUrl.trim(),
-          geminiApiKey: geminiApiKey.trim(),
+          testConnections: true,
         }),
       });
       const data = await res.json();
       if (!res.ok) {
         onFeedback({
           type: "error",
-          text: data.error || "Lỗi lưu cài đặt kết nối & API.",
+          text: data.error || "Lỗi lưu cài đặt kết nối.",
         });
         return;
       }
@@ -102,20 +85,12 @@ export default function IntegrationsSettingsPanel({
           .join(" • ");
         onFeedback({
           type: "warning",
-          text: `Đã lưu nhưng kiểm tra kết nối có lỗi: ${errMsg}`,
+          text: `Đã lưu đường link, kiểm tra kết nối có cảnh báo: ${errMsg}`,
         });
       } else {
-        const okMsg = [
-          checks.googleSheets?.message,
-          checks.gemini?.message,
-        ]
-          .filter(Boolean)
-          .join(" • ");
         onFeedback({
           type: "success",
-          text:
-            okMsg ||
-            "Đã lưu cấu hình đường link, Google Trang tính và Gemini API Key!",
+          text: "Đã lưu đường link kiểm tra đi lễ và xác nhận kết nối hoạt động bình thường!",
         });
       }
     } catch {
@@ -128,15 +103,13 @@ export default function IntegrationsSettingsPanel({
   const envStatus = settings.envStatus;
   const sheetsConnected =
     Boolean(envStatus?.hasEnvGoogleSheets) ||
-    Boolean(envStatus?.hasEnvGoogleSheetsApi) ||
-    Boolean(googleAppsScriptUrl.trim());
-  const geminiConnected =
-    Boolean(envStatus?.hasEnvGeminiKey) || Boolean(geminiApiKey.trim());
+    Boolean(envStatus?.hasEnvGoogleSheetsApi);
+  const geminiConnected = Boolean(envStatus?.hasEnvGeminiKey);
   const tiniConfigured = Boolean(tiniStudentBaseUrl.trim());
 
   return (
     <form onSubmit={handleSave} className="space-y-4">
-      {/* Bảng trạng thái kết nối tổng quan */}
+      {/* Bảng trạng thái kết nối tổng quan (đọc từ Environment Variables) */}
       <div className="grid grid-cols-1 gap-2 rounded-2xl border border-slate-200 bg-slate-50/80 p-3 sm:grid-cols-2">
         <div className="flex items-center justify-between gap-2 rounded-xl bg-white px-3 py-2 text-xs shadow-sm">
           <span className="font-bold text-slate-700">Google Trang tính</span>
@@ -151,8 +124,6 @@ export default function IntegrationsSettingsPanel({
               ? "Đã nhận (Env)"
               : envStatus?.hasEnvGoogleSheetsApi
               ? "API (Env)"
-              : googleAppsScriptUrl.trim()
-              ? "Đã nhập trên web"
               : "Chế độ Demo"}
           </span>
         </div>
@@ -166,11 +137,7 @@ export default function IntegrationsSettingsPanel({
                 : "bg-red-100 text-red-700"
             }`}
           >
-            {envStatus?.hasEnvGeminiKey
-              ? "Đã nhận (Env)"
-              : geminiApiKey.trim()
-              ? "Đã nhập trên web"
-              : "Chưa có Key"}
+            {envStatus?.hasEnvGeminiKey ? "Đã nhận (Env)" : "Chưa có Key"}
           </span>
         </div>
 
@@ -216,65 +183,6 @@ export default function IntegrationsSettingsPanel({
         />
         <p className="mt-1 text-[11px] text-slate-400">
           Ví dụ: nhập <code className="font-mono">https://tini.thongtinxuanloc.com/hv/thaixuan</code> → khi quét mã <code className="font-mono">2025065</code> sẽ mở <code className="font-mono">.../thaixuan/2025065</code>.
-        </p>
-      </div>
-
-      {/* Google Sheets Apps Script URL */}
-      <div>
-        <label className="mb-1 flex items-center gap-1.5 text-xs font-bold text-slate-700">
-          <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600" />
-          API / Đường link Google Trang tính (Google Apps Script Web App)
-        </label>
-        <input
-          type="url"
-          value={googleAppsScriptUrl}
-          onChange={(e) => setGoogleAppsScriptUrl(e.target.value)}
-          placeholder="https://script.google.com/macros/s/.../exec"
-          className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-800 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
-        />
-        <p className="mt-1 text-[11px] text-slate-400">
-          Dán link Web App triển khai từ file <code className="font-mono">Code.gs</code> để truyền dữ liệu trực tiếp với Google Trang tính. Để trống sẽ chạy chế độ Demo Local.
-        </p>
-      </div>
-
-      {/* Google Gemini API Key */}
-      <div>
-        <label className="mb-1 flex items-center gap-1.5 text-xs font-bold text-slate-700">
-          <KeyRound className="h-3.5 w-3.5 text-amber-600" />
-          Google Gemini API Key (dùng cho AI trích xuất học viên từ ảnh)
-        </label>
-        <div className="relative">
-          <input
-            type={showGeminiKey ? "text" : "password"}
-            value={geminiApiKey}
-            onChange={(e) => setGeminiApiKey(e.target.value)}
-            placeholder="AIzaSy..."
-            className="w-full rounded-xl border border-slate-300 bg-white py-2 pl-3 pr-10 text-xs text-slate-800 focus:border-amber-500 focus:outline-none focus:ring-2 focus:ring-amber-500/20"
-          />
-          <button
-            type="button"
-            onClick={() => setShowGeminiKey((v) => !v)}
-            className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1 text-slate-400 hover:text-slate-700"
-            title={showGeminiKey ? "Ẩn API Key" : "Hiện API Key"}
-          >
-            {showGeminiKey ? (
-              <EyeOff className="h-4 w-4" />
-            ) : (
-              <Eye className="h-4 w-4" />
-            )}
-          </button>
-        </div>
-        <p className="mt-1 text-[11px] text-slate-400">
-          Lấy miễn phí tại{" "}
-          <a
-            href="https://aistudio.google.com/apikey"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="font-semibold text-blue-600 hover:underline"
-          >
-            aistudio.google.com/apikey
-          </a>
-          . Lưu một lần tại đây để dùng cho tính năng đọc ảnh học viên.
         </p>
       </div>
 

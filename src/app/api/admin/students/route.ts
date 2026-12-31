@@ -1,6 +1,12 @@
 import { NextResponse } from "next/server";
 import { getAdminSession } from "@/lib/auth";
-import { getDatabase, upsertStudents } from "@/lib/db";
+import {
+  deleteStudentRecord,
+  getDatabase,
+  updateStudentRecord,
+  upsertStudents,
+} from "@/lib/db";
+import { safeParseJson } from "@/lib/security";
 import type { Student } from "@/types";
 
 export async function GET() {
@@ -24,15 +30,57 @@ export async function POST(request: Request) {
   if (!session) {
     return NextResponse.json({ error: "Chưa đăng nhập." }, { status: 401 });
   }
-  if (session.role !== "admin") {
-    return NextResponse.json(
-      { error: "Chỉ Quản trị viên mới có quyền thêm/cập nhật danh sách học viên." },
-      { status: 403 }
-    );
-  }
 
   try {
-    const body = (await request.json()) as { students?: Student[] };
+    const body = await safeParseJson<{
+      student?: Student;
+      students?: Student[];
+    }>(request);
+    if (!body) {
+      return NextResponse.json(
+        { error: "Dữ liệu JSON không hợp lệ." },
+        { status: 400 }
+      );
+    }
+
+    // Thêm 1 thiếu nhi mới (kiểm tra trùng mã)
+    if (body.student) {
+      const s = body.student;
+      const maThe = String(s.maThe || "").trim();
+      const hoTen = String(s.hoTen || "").trim();
+      if (!maThe || !hoTen) {
+        return NextResponse.json(
+          { error: "Vui lòng nhập đầy đủ Mã học viên và Họ tên." },
+          { status: 400 }
+        );
+      }
+
+      const db = await getDatabase(true);
+      const exists = db.students.some(
+        (st) => st.maThe.trim().toUpperCase() === maThe.toUpperCase()
+      );
+      if (exists) {
+        return NextResponse.json(
+          { error: `Mã học viên "${maThe}" đã tồn tại trong danh sách.` },
+          { status: 409 }
+        );
+      }
+
+      await upsertStudents([s]);
+      return NextResponse.json({
+        ok: true,
+        message: `Đã thêm thiếu nhi ${s.tenThanh ? `${s.tenThanh} ` : ""}${hoTen} (${maThe}).`,
+      });
+    }
+
+    // Thêm / cập nhật hàng loạt (từ AI đọc ảnh — chỉ Admin)
+    if (session.role !== "admin") {
+      return NextResponse.json(
+        { error: "Chỉ Quản trị viên mới có quyền nhập hàng loạt học viên." },
+        { status: 403 }
+      );
+    }
+
     const list = Array.isArray(body.students) ? body.students : [];
     if (list.length === 0) {
       return NextResponse.json(
@@ -50,6 +98,107 @@ export async function POST(request: Request) {
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Lỗi lưu danh sách học viên" },
+      { status: 500 }
+    );
+  }
+}
+
+export async function PUT(request: Request) {
+  const session = await getAdminSession();
+  if (!session) {
+    return NextResponse.json({ error: "Chưa đăng nhập." }, { status: 401 });
+  }
+
+  try {
+    const body = await safeParseJson<{
+      originalMaThe?: string;
+      student?: Student;
+    }>(request);
+    if (!body || !body.student) {
+      return NextResponse.json(
+        { error: "Dữ liệu JSON không hợp lệ." },
+        { status: 400 }
+      );
+    }
+
+    const originalMaThe = String(
+      body.originalMaThe || body.student.maThe || ""
+    ).trim();
+    const newMaThe = String(body.student.maThe || "").trim();
+    const hoTen = String(body.student.hoTen || "").trim();
+
+    if (!originalMaThe || !newMaThe || !hoTen) {
+      return NextResponse.json(
+        { error: "Vui lòng nhập đầy đủ Mã học viên và Họ tên." },
+        { status: 400 }
+      );
+    }
+
+    if (originalMaThe.toUpperCase() !== newMaThe.toUpperCase()) {
+      const db = await getDatabase(true);
+      const conflict = db.students.some(
+        (s) => s.maThe.trim().toUpperCase() === newMaThe.toUpperCase()
+      );
+      if (conflict) {
+        return NextResponse.json(
+          { error: `Mã học viên "${newMaThe}" đã được dùng cho em khác.` },
+          { status: 409 }
+        );
+      }
+    }
+
+    const updated = await updateStudentRecord(originalMaThe, body.student);
+    if (!updated) {
+      return NextResponse.json(
+        { error: "Không tìm thấy thiếu nhi cần sửa." },
+        { status: 404 }
+      );
+    }
+
+    return NextResponse.json({
+      ok: true,
+      student: updated,
+      message: `Đã cập nhật thông tin em ${updated.tenThanh ? `${updated.tenThanh} ` : ""}${updated.hoTen}.`,
+    });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Lỗi cập nhật thiếu nhi" },
+      { status: 500 }
+    );
+  }
+}
+
+export async function DELETE(request: Request) {
+  const session = await getAdminSession();
+  if (!session) {
+    return NextResponse.json({ error: "Chưa đăng nhập." }, { status: 401 });
+  }
+
+  try {
+    const { searchParams } = new URL(request.url);
+    const maThe = (searchParams.get("maThe") || "").trim();
+    if (!maThe) {
+      return NextResponse.json(
+        { error: "Thiếu mã học viên cần xóa." },
+        { status: 400 }
+      );
+    }
+
+    const deleted = await deleteStudentRecord(maThe);
+    if (!deleted) {
+      return NextResponse.json(
+        { error: `Không tìm thấy thiếu nhi có mã "${maThe}".` },
+        { status: 404 }
+      );
+    }
+
+    return NextResponse.json({
+      ok: true,
+      message: `Đã xóa thiếu nhi mã "${maThe}" khỏi danh sách.`,
+    });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Lỗi xóa thiếu nhi" },
       { status: 500 }
     );
   }

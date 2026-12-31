@@ -1,8 +1,22 @@
 "use client";
 
 import { useState } from "react";
-import { Church, Image as ImageIcon, RotateCcw, Save, Trash2, Upload } from "lucide-react";
-import type { SiteSettings } from "@/lib/site-settings";
+import {
+  Church,
+  Image as ImageIcon,
+  Play,
+  RotateCcw,
+  Save,
+  Sparkles,
+  Trash2,
+  Upload,
+} from "lucide-react";
+import WelcomeOverlay from "./WelcomeOverlay";
+import type {
+  SiteSettings,
+  WelcomeLogoAnimation,
+  WelcomeTextAnimation,
+} from "@/lib/site-settings";
 
 interface SiteSettingsPanelProps {
   settings: SiteSettings;
@@ -18,6 +32,14 @@ export default function SiteSettingsPanel({
   const [siteName, setSiteName] = useState(settings.siteName);
   const [siteSubtitle, setSiteSubtitle] = useState(settings.siteSubtitle);
   const [logoUrl, setLogoUrl] = useState(settings.logoUrl);
+  const [welcomeEnabled, setWelcomeEnabled] = useState<boolean>(
+    settings.welcomeEnabled !== false
+  );
+  const [welcomeLogoAnimation, setWelcomeLogoAnimation] =
+    useState<WelcomeLogoAnimation>(settings.welcomeLogoAnimation || "float");
+  const [welcomeTextAnimation, setWelcomeTextAnimation] =
+    useState<WelcomeTextAnimation>(settings.welcomeTextAnimation || "fade-up");
+  const [showWelcomePreview, setShowWelcomePreview] = useState(false);
   const [saving, setSaving] = useState(false);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -56,6 +78,9 @@ export default function SiteSettingsPanel({
           siteName: siteName.trim(),
           siteSubtitle: siteSubtitle.trim(),
           logoUrl: logoUrl.trim(),
+          welcomeEnabled,
+          welcomeLogoAnimation,
+          welcomeTextAnimation,
         }),
       });
       const data = await res.json();
@@ -88,6 +113,9 @@ export default function SiteSettingsPanel({
         setSiteName(data.settings.siteName);
         setSiteSubtitle(data.settings.siteSubtitle);
         setLogoUrl(data.settings.logoUrl);
+        setWelcomeEnabled(data.settings.welcomeEnabled !== false);
+        setWelcomeLogoAnimation(data.settings.welcomeLogoAnimation || "float");
+        setWelcomeTextAnimation(data.settings.welcomeTextAnimation || "fade-up");
         onUpdated(data.settings);
         onFeedback({ type: "success", text: "Đã khôi phục tên và logo mặc định." });
       }
@@ -211,9 +239,96 @@ export default function SiteSettingsPanel({
             type="text"
             value={logoUrl.startsWith("data:image/") ? "(Đang dùng ảnh đã tải lên từ máy)" : logoUrl}
             onChange={(e) => setLogoUrl(e.target.value)}
-            placeholder="Hoặc dán URL ảnh logo: https://.../logo.png"
+            placeholder="Hoặc dán URL ảnh logo: https://.../logo.svg"
             className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700 focus:border-blue-500 focus:bg-white focus:outline-none"
           />
+        </div>
+
+        {/* Cài đặt Lớp phủ chào mừng & Animation */}
+        <div className="space-y-3 rounded-2xl border border-indigo-200 bg-indigo-50/40 p-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Sparkles className="h-4 w-4 text-indigo-600" />
+              <div>
+                <div className="text-xs font-extrabold text-indigo-950">
+                  Lớp phủ chào mừng khi vào web
+                </div>
+                <div className="text-[11px] text-indigo-700">
+                  Hiển thị logo SVG &amp; tên trang web kèm hiệu ứng chuyển động
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={welcomeEnabled}
+              onClick={() => setWelcomeEnabled((v) => !v)}
+              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                welcomeEnabled ? "bg-indigo-600" : "bg-slate-300"
+              }`}
+            >
+              <span
+                className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                  welcomeEnabled ? "translate-x-5" : "translate-x-0.5"
+                }`}
+              />
+            </button>
+          </div>
+
+          {welcomeEnabled && (
+            <div className="grid gap-3 pt-1 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-bold text-slate-700">
+                  Hiệu ứng Logo SVG
+                </label>
+                <select
+                  value={welcomeLogoAnimation}
+                  onChange={(e) =>
+                    setWelcomeLogoAnimation(
+                      e.target.value as WelcomeLogoAnimation
+                    )
+                  }
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 focus:border-indigo-500 focus:outline-none"
+                >
+                  <option value="float">Bay nhẹ lơ lửng (Float)</option>
+                  <option value="pulse">Tỏa sáng nhịp nhàng (Pulse Glow)</option>
+                  <option value="zoom">Phóng to mượt mà (Zoom In)</option>
+                  <option value="spin-slow">Xoay xuất hiện (Spin)</option>
+                  <option value="bounce">Nảy vui tươi (Bounce)</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-bold text-slate-700">
+                  Hiệu ứng Tên trang web
+                </label>
+                <select
+                  value={welcomeTextAnimation}
+                  onChange={(e) =>
+                    setWelcomeTextAnimation(
+                      e.target.value as WelcomeTextAnimation
+                    )
+                  }
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 focus:border-indigo-500 focus:outline-none"
+                >
+                  <option value="fade-up">Trượt lên hiện dần (Fade Up)</option>
+                  <option value="glow">Phát sáng nổi bật (Glow)</option>
+                  <option value="slide-in">Trượt ngang vào (Slide In)</option>
+                  <option value="typing">Đánh máy chữ (Typing)</option>
+                </select>
+              </div>
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setShowWelcomePreview(true)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-300 bg-white px-3.5 py-2 text-xs font-bold text-indigo-700 transition hover:bg-indigo-50"
+          >
+            <Play className="h-3.5 w-3.5" />
+            Xem thử lớp phủ chào mừng
+          </button>
         </div>
 
         <button
@@ -225,6 +340,18 @@ export default function SiteSettingsPanel({
           {saving ? "Đang lưu..." : "Lưu"}
         </button>
       </form>
+
+      {showWelcomePreview && (
+        <WelcomeOverlay
+          siteName={siteName || "Giáo Lý Thiếu Nhi"}
+          siteSubtitle={siteSubtitle}
+          logoUrl={logoUrl}
+          logoAnimation={welcomeLogoAnimation}
+          textAnimation={welcomeTextAnimation}
+          previewMode={true}
+          onFinish={() => setShowWelcomePreview(false)}
+        />
+      )}
     </div>
   );
 }

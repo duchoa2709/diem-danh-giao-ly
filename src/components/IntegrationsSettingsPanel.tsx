@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { CheckCircle2, Link2, Save, XCircle } from "lucide-react";
+import { CheckCircle2, Link2, Printer, Save, XCircle } from "lucide-react";
 import type { SiteSettings } from "@/lib/site-settings";
 
 interface CheckResult {
@@ -31,6 +31,7 @@ export default function IntegrationsSettingsPanel({
     settings.tiniStudentBaseUrl || "https://tini.thongtinxuanloc.com/hv/thaixuan"
   );
   const [saving, setSaving] = useState(false);
+  const [formattingSheets, setFormattingSheets] = useState(false);
   const [checkResults, setCheckResults] = useState<{
     googleSheets?: CheckResult;
     gemini?: CheckResult;
@@ -97,6 +98,37 @@ export default function IntegrationsSettingsPanel({
       onFeedback({ type: "error", text: "Không thể kết nối máy chủ." });
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleFormatSheets = async () => {
+    setFormattingSheets(true);
+    try {
+      const res = await fetch("/api/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ formatSheets: true }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        onFeedback({
+          type: "error",
+          text:
+            data.error ||
+            "Không thể chuẩn hóa giao diện in trên Google Trang tính.",
+        });
+        return;
+      }
+      onFeedback({
+        type: "success",
+        text:
+          data.message ||
+          "Đã chuẩn hóa giao diện in A4 cho toàn bộ Google Trang tính!",
+      });
+    } catch {
+      onFeedback({ type: "error", text: "Không thể kết nối máy chủ." });
+    } finally {
+      setFormattingSheets(false);
     }
   };
 
@@ -186,14 +218,30 @@ export default function IntegrationsSettingsPanel({
         </p>
       </div>
 
-      <button
-        type="submit"
-        disabled={saving}
-        className="inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-slate-700 disabled:opacity-60"
-      >
-        <Save className="h-4 w-4" />
-        {saving ? "Đang lưu & kiểm tra kết nối..." : "Lưu & Kiểm tra kết nối"}
-      </button>
+      <div className="flex flex-wrap items-center gap-2.5">
+        <button
+          type="submit"
+          disabled={saving || formattingSheets}
+          className="inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-slate-700 disabled:opacity-60"
+        >
+          <Save className="h-4 w-4" />
+          {saving ? "Đang lưu & kiểm tra kết nối..." : "Lưu & Kiểm tra kết nối"}
+        </button>
+
+        {envStatus?.hasEnvGoogleSheets && (
+          <button
+            type="button"
+            onClick={() => void handleFormatSheets()}
+            disabled={formattingSheets || saving}
+            className="inline-flex items-center justify-center gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-2.5 text-xs font-bold text-emerald-800 shadow-sm transition hover:bg-emerald-100 disabled:opacity-60"
+          >
+            <Printer className="h-4 w-4" />
+            {formattingSheets
+              ? "Đang thiết kế trang in Sheets..."
+              : "Chuẩn hóa giao diện in Google Trang tính"}
+          </button>
+        )}
+      </div>
 
       {/* Kết quả kiểm tra kết nối trực tiếp */}
       {checkResults && (checkResults.googleSheets || checkResults.gemini) && (

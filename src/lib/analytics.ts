@@ -3,7 +3,9 @@ import path from "path";
 import { getVietnamDateString, getVietnamTimeString } from "./db";
 import { getDataFilePath } from "./data-dir";
 
-const ANALYTICS_PATH = getDataFilePath("analytics.json");
+function getAnalyticsPath(): string {
+  return getDataFilePath("analytics.json");
+}
 
 export type AnalyticsEventType =
   | "parent_visit"
@@ -50,7 +52,7 @@ function createEmptyAnalytics(): AnalyticsData {
 
 export async function readAnalytics(): Promise<AnalyticsData> {
   try {
-    const raw = await fs.readFile(ANALYTICS_PATH, "utf8");
+    const raw = await fs.readFile(getAnalyticsPath(), "utf8");
     const parsed = JSON.parse(raw) as Partial<AnalyticsData>;
     return {
       totalVisits: Number(parsed.totalVisits || 0),
@@ -73,8 +75,9 @@ export async function readAnalytics(): Promise<AnalyticsData> {
 }
 
 export async function writeAnalytics(data: AnalyticsData): Promise<void> {
-  await fs.mkdir(path.dirname(ANALYTICS_PATH), { recursive: true });
-  await fs.writeFile(ANALYTICS_PATH, JSON.stringify(data, null, 2), "utf8");
+  const analyticsPath = getAnalyticsPath();
+  await fs.mkdir(path.dirname(analyticsPath), { recursive: true });
+  await fs.writeFile(analyticsPath, JSON.stringify(data, null, 2), "utf8");
 }
 
 // BUG-19: Tuần tự hóa việc ghi file analytics để tránh tranh chấp (race condition) khi nhiều người truy cập cùng lúc

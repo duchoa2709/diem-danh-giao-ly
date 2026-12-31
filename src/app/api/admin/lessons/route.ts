@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getAdminSession } from "@/lib/auth";
 import { readLessons, writeLessons } from "@/lib/lessons-config";
+import { safeParseJson } from "@/lib/security";
 import type { LessonItem, Semester } from "@/types";
 
 export async function GET() {
@@ -25,11 +26,66 @@ export async function POST(request: Request) {
   }
 
   try {
-    const body = (await request.json()) as {
+    const body = await safeParseJson<{
       tenBaiHoc?: string;
       hocKy?: Semester;
-    };
-    const tenBaiHoc = (body.tenBaiHoc || "").trim();
+      lessons?: Array<{ tenBaiHoc: string; hocKy?: Semester }>;
+    }>(request);
+    if (!body) {
+      return NextResponse.json(
+        { error: "Dữ liệu JSON không hợp lệ." },
+        { status: 400 }
+      );
+    }
+
+    // Hỗ trợ đồng bộ hàng loạt bài học mới từ hàng đợi lưu tạm
+    if (Array.isArray(body.lessons)) {
+      if (body.lessons.length === 0) {
+        return NextResponse.json(
+          { error: "Danh sách bài học chờ đồng bộ trống." },
+          { status: 400 }
+        );
+      }
+      const lessons = await readLessons();
+      let addedCount = 0;
+      let duplicateCount = 0;
+      const baseTs = Date.now();
+
+      for (const item of body.lessons) {
+        const name = String(item.tenBaiHoc || "").trim();
+        const sem: Semester = item.hocKy === "HK2" ? "HK2" : "HK1";
+        if (!name) continue;
+        const dup = lessons.some(
+          (l) =>
+            l.hocKy === sem &&
+            l.tenBaiHoc.trim().toLowerCase() === name.toLowerCase()
+        );
+        if (dup) {
+          duplicateCount += 1;
+          continue;
+        }
+        lessons.push({
+          id: `LS-${baseTs + addedCount}`,
+          tenBaiHoc: name,
+          hocKy: sem,
+        });
+        addedCount += 1;
+      }
+
+      if (addedCount > 0) {
+        await writeLessons(lessons);
+      }
+      return NextResponse.json({
+        ok: true,
+        addedCount,
+        duplicateCount,
+        lessons,
+        message: `Đã đồng bộ ${addedCount} bài học mới${
+          duplicateCount > 0 ? ` (${duplicateCount} bài đã tồn tại)` : ""
+        }.`,
+      });
+    }
+    const tenBaiHoc = String(body.tenBaiHoc || "").trim();
     const hocKy: Semester = body.hocKy === "HK2" ? "HK2" : "HK1";
 
     if (!tenBaiHoc) {
@@ -82,13 +138,19 @@ export async function PUT(request: Request) {
   }
 
   try {
-    const body = (await request.json()) as {
+    const body = await safeParseJson<{
       id?: string;
       tenBaiHoc?: string;
       hocKy?: Semester;
-    };
-    const id = (body.id || "").trim();
-    const tenBaiHoc = (body.tenBaiHoc || "").trim();
+    }>(request);
+    if (!body) {
+      return NextResponse.json(
+        { error: "Dữ liệu JSON không hợp lệ." },
+        { status: 400 }
+      );
+    }
+    const id = String(body.id || "").trim();
+    const tenBaiHoc = String(body.tenBaiHoc || "").trim();
     const hocKy: Semester = body.hocKy === "HK2" ? "HK2" : "HK1";
 
     if (!id || !tenBaiHoc) {
@@ -104,6 +166,23 @@ export async function PUT(request: Request) {
       return NextResponse.json(
         { error: "Không tìm thấy bài học cần sửa." },
         { status: 404 }
+      );
+    }
+
+    const duplicate = lessons.some(
+      (l, lIdx) =>
+        lIdx !== idx &&
+        l.hocKy === hocKy &&
+        l.tenBaiHoc.trim().toLowerCase() === tenBaiHoc.toLowerCase()
+    );
+    if (duplicate) {
+      return NextResponse.json(
+        {
+          error: `Bài học "${tenBaiHoc}" đã có trong ${
+            hocKy === "HK1" ? "Học kì 1" : "Học kì 2"
+          }.`,
+        },
+        { status: 409 }
       );
     }
 

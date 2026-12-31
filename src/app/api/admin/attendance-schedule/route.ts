@@ -31,7 +31,13 @@ export async function PUT(request: Request) {
   }
 
   try {
-    const body = (await request.json()) as { allowedWeekdays?: number[] };
+    const body = await safeParseJson<{ allowedWeekdays?: number[] }>(request);
+    if (!body) {
+      return NextResponse.json(
+        { error: "Dữ liệu JSON không hợp lệ." },
+        { status: 400 }
+      );
+    }
     const days = Array.isArray(body.allowedWeekdays)
       ? Array.from(
           new Set(
@@ -76,9 +82,17 @@ export async function POST(request: Request) {
   }
 
   try {
-    const body = (await request.json()) as { date?: string; reason?: string };
-    const date = (body.date || "").trim();
-    const reason = (body.reason || "").trim() || "Nghỉ học giáo lý";
+    const body = await safeParseJson<{ date?: string; reason?: string }>(
+      request
+    );
+    if (!body) {
+      return NextResponse.json(
+        { error: "Dữ liệu JSON không hợp lệ." },
+        { status: 400 }
+      );
+    }
+    const date = String(body.date || "").trim();
+    const reason = String(body.reason || "").trim() || "Nghỉ học giáo lý";
 
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
       return NextResponse.json(
@@ -156,6 +170,16 @@ export async function PATCH(request: Request) {
       return NextResponse.json(
         { error: "Ngày nghỉ không đúng định dạng YYYY-MM-DD." },
         { status: 400 }
+      );
+    }
+
+    const duplicateHoliday = config.holidays.some(
+      (h, hIdx) => hIdx !== idx && h.date === nextDate
+    );
+    if (duplicateHoliday) {
+      return NextResponse.json(
+        { error: `Ngày ${nextDate} đã có trong danh sách lịch nghỉ.` },
+        { status: 409 }
       );
     }
 

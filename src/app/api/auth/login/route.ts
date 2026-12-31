@@ -5,7 +5,25 @@ import {
   signSession,
   verifyPassword,
 } from "@/lib/auth";
-import { checkRateLimit, getClientIp, safeParseJson } from "@/lib/security";
+import {
+  checkRateLimit,
+  getClientIp,
+  peekRateLimit,
+  safeParseJson,
+} from "@/lib/security";
+
+function isRequestHttps(request: Request): boolean {
+  const xfp = request.headers.get("x-forwarded-proto");
+  if (xfp && xfp.split(",")[0].trim().toLowerCase() === "https") {
+    return true;
+  }
+  try {
+    if (new URL(request.url).protocol === "https:") return true;
+  } catch {
+    // ignore
+  }
+  return Boolean(process.env.VERCEL);
+}
 
 export async function POST(request: Request) {
   try {
@@ -29,17 +47,15 @@ export async function POST(request: Request) {
       );
     }
 
-    // BUG-10: Giới hạn tần suất đăng nhập chống dò mật khẩu (tối đa 8 lần / 15 phút / IP+username)
+    // BUG-10 + FIX-08: Chống dò mật khẩu (tối đa 8 lần nhập SAI / 15 phút / IP+username),
+    // không khóa nhầm khi nhiều Giáo lý viên dùng chung Wi-Fi đăng nhập ĐÚNG mật khẩu
     const ip = getClientIp(request);
-    const limit = checkRateLimit(
-      `login:${ip}:${username.toLowerCase()}`,
-      8,
-      15 * 60 * 1000
-    );
-    if (!limit.allowed) {
+    const rateKey = `login_fail:${ip}:${username.toLowerCase()}`;
+    const preCheck = peekRateLimit(rateKey, 8, 15 * 60 * 1000);
+    if (!preCheck.allowed) {
       return NextResponse.json(
         {
-          error: `Quá nhiều lần đăng nhập sai. Vui lòng thử lại sau ${limit.retryAfterSec} giây.`,
+          error: `Quá nhiều lần đăng nhập sai. Vui lòng thử lại sau ${preCheck.retryAfterSec} giây.`,
         },
         { status: 429 }
       );
@@ -53,6 +69,7 @@ export async function POST(request: Request) {
     );
 
     if (!matched) {
+      checkRateLimit(rateKey, 8, 15 * 60 * 1000);
       return NextResponse.json(
         { error: "Sai tên đăng nhập hoặc mật khẩu." },
         { status: 401 }
@@ -77,7 +94,7 @@ export async function POST(request: Request) {
     response.cookies.set(getSessionCookieName(), token, {
       httpOnly: true,
       sameSite: "lax",
-      secure: process.env.NODE_ENV === "production",
+      secure: isRequestHttps(request),
       path: "/",
       maxAge: 60 * 60 * 12,
     });

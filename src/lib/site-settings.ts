@@ -3,7 +3,9 @@ import fsSync from "fs";
 import path from "path";
 import { getDataFilePath } from "./data-dir";
 
-const SITE_SETTINGS_PATH = getDataFilePath("site-settings.json");
+function getSiteSettingsPath(): string {
+  return getDataFilePath("site-settings.json");
+}
 
 export type WelcomeLogoAnimation =
   | "float"
@@ -89,11 +91,14 @@ export function toPublicSiteSettings(s: SiteSettings): PublicSiteSettings {
 export function readSiteSettingsSync(): SiteSettings {
   const defaults = getDefaultSiteSettings();
   try {
-    const raw = fsSync.readFileSync(SITE_SETTINGS_PATH, "utf8");
+    const raw = fsSync.readFileSync(getSiteSettingsPath(), "utf8");
     const parsed = JSON.parse(raw) as Partial<SiteSettings>;
     return {
       siteName: parsed.siteName?.trim() || defaults.siteName,
-      siteSubtitle: parsed.siteSubtitle?.trim() || defaults.siteSubtitle,
+      siteSubtitle:
+        typeof parsed.siteSubtitle === "string"
+          ? parsed.siteSubtitle.trim()
+          : defaults.siteSubtitle,
       logoUrl: typeof parsed.logoUrl === "string" ? parsed.logoUrl.trim() : "",
       tiniStudentBaseUrl:
         parsed.tiniStudentBaseUrl?.trim().replace(/\/+$/, "") ||
@@ -138,7 +143,10 @@ export async function readSiteSettings(): Promise<SiteSettings> {
     if (remote) {
       const normalizedRemote: Partial<PublicSiteSettings> = {
         siteName: remote.siteName?.trim() || local.siteName,
-        siteSubtitle: remote.siteSubtitle?.trim() || local.siteSubtitle,
+        siteSubtitle:
+          typeof remote.siteSubtitle === "string"
+            ? remote.siteSubtitle.trim()
+            : local.siteSubtitle,
         logoUrl:
           typeof remote.logoUrl === "string" ? remote.logoUrl : local.logoUrl,
         tiniStudentBaseUrl:
@@ -166,10 +174,11 @@ export async function readSiteSettings(): Promise<SiteSettings> {
 }
 
 export async function writeSiteSettings(settings: SiteSettings): Promise<void> {
+  const settingsPath = getSiteSettingsPath();
   try {
-    await fs.mkdir(path.dirname(SITE_SETTINGS_PATH), { recursive: true });
+    await fs.mkdir(path.dirname(settingsPath), { recursive: true });
     await fs.writeFile(
-      SITE_SETTINGS_PATH,
+      settingsPath,
       JSON.stringify(settings, null, 2),
       "utf8"
     );

@@ -4,7 +4,9 @@ import type { AttendanceScheduleConfig, HolidayEntry } from "@/types";
 import { getVietnamDateString, readRemoteConfig, writeRemoteConfig } from "./db";
 import { getDataFilePath } from "./data-dir";
 
-const SCHEDULE_PATH = getDataFilePath("attendance-schedule.json");
+function getSchedulePath(): string {
+  return getDataFilePath("attendance-schedule.json");
+}
 
 export const WEEKDAY_LABELS: Record<number, string> = {
   1: "Thứ 2",
@@ -47,7 +49,7 @@ export async function readAttendanceSchedule(): Promise<AttendanceScheduleConfig
   }
 
   try {
-    const raw = await fs.readFile(SCHEDULE_PATH, "utf8");
+    const raw = await fs.readFile(getSchedulePath(), "utf8");
     const parsed = JSON.parse(raw) as Partial<AttendanceScheduleConfig>;
     return {
       allowedWeekdays: Array.isArray(parsed.allowedWeekdays)
@@ -72,9 +74,10 @@ export async function writeAttendanceSchedule(
   config: AttendanceScheduleConfig
 ): Promise<void> {
   remoteScheduleCache = { data: config, at: Date.now() };
+  const schedulePath = getSchedulePath();
   try {
-    await fs.mkdir(path.dirname(SCHEDULE_PATH), { recursive: true });
-    await fs.writeFile(SCHEDULE_PATH, JSON.stringify(config, null, 2), "utf8");
+    await fs.mkdir(path.dirname(schedulePath), { recursive: true });
+    await fs.writeFile(schedulePath, JSON.stringify(config, null, 2), "utf8");
   } catch {
     // ignore read-only fs
   }

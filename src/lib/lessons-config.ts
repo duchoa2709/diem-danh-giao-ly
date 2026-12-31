@@ -4,7 +4,9 @@ import type { LessonItem } from "@/types";
 import { getDataFilePath } from "./data-dir";
 import { readRemoteConfig, writeRemoteConfig } from "./db";
 
-const LESSONS_PATH = getDataFilePath("lessons-config.json");
+function getLessonsPath(): string {
+  return getDataFilePath("lessons-config.json");
+}
 
 export function getDefaultLessons(): LessonItem[] {
   return [
@@ -32,7 +34,7 @@ export async function readLessons(): Promise<LessonItem[]> {
   }
 
   try {
-    const raw = await fs.readFile(LESSONS_PATH, "utf8");
+    const raw = await fs.readFile(getLessonsPath(), "utf8");
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed)) {
       return parsed as LessonItem[];
@@ -57,9 +59,10 @@ export async function readLessons(): Promise<LessonItem[]> {
 
 export async function writeLessons(lessons: LessonItem[]): Promise<void> {
   remoteLessonsCache = { data: lessons, at: Date.now() };
+  const lessonsPath = getLessonsPath();
   try {
-    await fs.mkdir(path.dirname(LESSONS_PATH), { recursive: true });
-    await fs.writeFile(LESSONS_PATH, JSON.stringify(lessons, null, 2), "utf8");
+    await fs.mkdir(path.dirname(lessonsPath), { recursive: true });
+    await fs.writeFile(lessonsPath, JSON.stringify(lessons, null, 2), "utf8");
   } catch {
     // ignore read-only fs
   }

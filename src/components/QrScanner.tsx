@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   Camera,
   CameraOff,
@@ -8,8 +8,10 @@ import {
   FlashlightOff,
   Keyboard,
   RefreshCw,
+  Search,
 } from "lucide-react";
 import { normalizeStudentCode } from "@/lib/student-code";
+import type { Student } from "@/types";
 
 interface QrScannerProps {
   onScan: (decodedText: string) => void;
@@ -17,6 +19,18 @@ interface QrScannerProps {
   pauseAfterScan?: boolean;
   fastMode?: boolean;
   placeholder?: string;
+  /** Nếu truyền danh sách thiếu nhi (trang Admin/GLV): cho phép gõ tên hoặc mã thẻ để tìm & chọn nhanh */
+  students?: Student[];
+}
+
+function normalizeSearchText(str: string): string {
+  return (str || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d")
+    .replace(/Đ/g, "D")
+    .toLowerCase()
+    .trim();
 }
 
 interface CameraOption {
@@ -72,6 +86,7 @@ export default function QrScanner({
   pauseAfterScan = false,
   fastMode = false,
   placeholder = "Nhập mã thẻ thủ công",
+  students,
 }: QrScannerProps) {
   const uniqueId = useId().replace(/:/g, "");
   const elementId = `qr-reader-${uniqueId}`;
@@ -93,7 +108,22 @@ export default function QrScanner({
   const [torchHint, setTorchHint] = useState<string | null>(null);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [manualCode, setManualCode] = useState("");
+  const [showSuggestions, setShowSuggestions] = useState(false);
   const [isStarting, setIsStarting] = useState(false);
+
+  const matchingStudents = useMemo(() => {
+    if (!students || students.length === 0) return [];
+    const q = normalizeSearchText(manualCode);
+    if (!q) return [];
+    return students
+      .filter((s) => {
+        const full = normalizeSearchText(
+          `${s.maThe} ${s.tenThanh} ${s.hoTen} ${s.lop}`
+        );
+        return full.includes(q);
+      })
+      .slice(0, 8);
+  }, [students, manualCode]);
 
   const getActiveVideoTrack = (): MediaStreamTrack | null => {
     const container = document.getElementById(elementId);
@@ -418,12 +448,37 @@ export default function QrScanner({
     void startCamera(nextId);
   };
 
+  const handleSelectSuggestion = (st: Student) => {
+    onScan(st.maThe);
+    setManualCode("");
+    setShowSuggestions(false);
+  };
+
   const handleManualSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const clean = normalizeStudentCode(manualCode);
+    const raw = manualCode.trim();
+    if (!raw) return;
+
+    if (students && students.length > 0) {
+      const normalizedCode = normalizeStudentCode(raw).toUpperCase();
+      const exactCode = students.find(
+        (s) => s.maThe.trim().toUpperCase() === normalizedCode
+      );
+      if (exactCode) {
+        handleSelectSuggestion(exactCode);
+        return;
+      }
+      if (matchingStudents.length === 1) {
+        handleSelectSuggestion(matchingStudents[0]);
+        return;
+      }
+    }
+
+    const clean = normalizeStudentCode(raw);
     if (!clean) return;
     onScan(clean);
     setManualCode("");
+    setShowSuggestions(false);
   };
 
   return (
@@ -541,16 +596,58 @@ export default function QrScanner({
         )}
       </div>
 
-      <form onSubmit={handleManualSubmit} className="flex gap-2">
+      <form onSubmit={handleManualSubmit} className="relative flex gap-2">
         <div className="relative flex-1">
-          <Keyboard className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+          {students && students.length > 0 ? (
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+          ) : (
+            <Keyboard className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+          )}
           <input
             type="text"
             value={manualCode}
-            onChange={(e) => setManualCode(e.target.value)}
+            onFocus={() => setShowSuggestions(true)}
+            onBlur={() => {
+              window.setTimeout(() => setShowSuggestions(false), 160);
+            }}
+            onChange={(e) => {
+              setManualCode(e.target.value);
+              setShowSuggestions(true);
+            }}
             placeholder={placeholder}
             className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-9 pr-3 text-base text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20 sm:text-sm"
           />
+
+          {/* Danh sách gợi ý tìm kiếm theo tên / mã thẻ */}
+          {showSuggestions && matchingStudents.length > 0 && (
+            <div className="absolute left-0 right-0 top-full z-30 mt-1.5 max-h-64 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl">
+              {matchingStudents.map((st) => (
+                <button
+                  key={st.maThe}
+                  type="button"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    handleSelectSuggestion(st);
+                  }}
+                  className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left transition hover:bg-blue-50"
+                >
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-bold text-slate-900">
+                      {st.tenThanh ? `${st.tenThanh} ` : ""}
+                      {st.hoTen}
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      Mã <span className="font-mono font-bold text-blue-700">{st.maThe}</span>
+                      {st.lop ? ` • ${st.lop}` : ""}
+                    </div>
+                  </div>
+                  <span className="shrink-0 rounded-lg bg-blue-100 px-2 py-0.5 text-[10px] font-bold text-blue-700">
+                    Chọn
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
         <button
           type="submit"

@@ -11,14 +11,28 @@ import {
 } from "lucide-react";
 import type { LessonItem, Semester } from "@/types";
 
+export interface PendingLessonItem {
+  localId: string;
+  tenBaiHoc: string;
+  hocKy: Semester;
+}
+
 interface LessonsManagerPanelProps {
   onFeedback: (fb: { type: "success" | "warning" | "error"; text: string }) => void;
   onChanged?: () => void;
+  pendingLessons?: PendingLessonItem[];
+  onAddPendingLesson?: (tenBaiHoc: string, hocKy: Semester) => void;
+  onRemovePendingLesson?: (localId: string) => void;
+  syncVersion?: number;
 }
 
 export default function LessonsManagerPanel({
   onFeedback,
   onChanged,
+  pendingLessons = [],
+  onAddPendingLesson,
+  onRemovePendingLesson,
+  syncVersion = 0,
 }: LessonsManagerPanelProps) {
   const [lessons, setLessons] = useState<LessonItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -49,17 +63,47 @@ export default function LessonsManagerPanel({
 
   useEffect(() => {
     void loadLessons();
-  }, []);
+  }, [syncVersion]);
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newName.trim()) return;
+    const cleanName = newName.trim();
+    if (!cleanName) return;
+
+    // Kiểm tra trùng với danh sách đã lưu hoặc danh sách đang chờ đồng bộ
+    const dupSaved = lessons.some(
+      (l) =>
+        l.hocKy === newSemester &&
+        l.tenBaiHoc.trim().toLowerCase() === cleanName.toLowerCase()
+    );
+    const dupPending = pendingLessons.some(
+      (l) =>
+        l.hocKy === newSemester &&
+        l.tenBaiHoc.trim().toLowerCase() === cleanName.toLowerCase()
+    );
+    if (dupSaved || dupPending) {
+      onFeedback({
+        type: "warning",
+        text: `Bài học "${cleanName}" đã có trong ${
+          newSemester === "HK1" ? "Học kì 1" : "Học kì 2"
+        }.`,
+      });
+      return;
+    }
+
+    // Lưu tạm tức thì vào hàng đợi trên máy -> đồng bộ 1 lần qua bong bóng góc phải
+    if (onAddPendingLesson) {
+      onAddPendingLesson(cleanName, newSemester);
+      setNewName("");
+      return;
+    }
+
     setAdding(true);
     try {
       const res = await fetch("/api/admin/lessons", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ tenBaiHoc: newName.trim(), hocKy: newSemester }),
+        body: JSON.stringify({ tenBaiHoc: cleanName, hocKy: newSemester }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -117,6 +161,11 @@ export default function LessonsManagerPanel({
     onChanged?.();
     onFeedback({ type: "success", text: `Đã xóa "${item.tenBaiHoc}".` });
   };
+
+  const visiblePendingLessons =
+    filterSemester === "ALL"
+      ? pendingLessons
+      : pendingLessons.filter((l) => l.hocKy === filterSemester);
 
   const visibleLessons =
     filterSemester === "ALL"
@@ -198,9 +247,56 @@ export default function LessonsManagerPanel({
           className="inline-flex items-center justify-center gap-1 rounded-xl bg-amber-500 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-amber-600 disabled:opacity-60"
         >
           <Plus className="h-3.5 w-3.5" />
-          {adding ? "Đang thêm..." : "Thêm bài học"}
+          {adding
+            ? "Đang thêm..."
+            : onAddPendingLesson
+            ? "Lưu tạm bài học"
+            : "Thêm bài học"}
         </button>
       </form>
+
+      {/* Danh sách bài học đang lưu tạm chờ đồng bộ */}
+      {visiblePendingLessons.length > 0 && (
+        <div className="mb-3 space-y-1.5 rounded-2xl border border-blue-200 bg-blue-50/50 p-2.5">
+          <div className="px-1 text-[11px] font-bold text-blue-800">
+            Bài học mới đang lưu tạm trên máy ({visiblePendingLessons.length}) — bấm bong bóng góc phải để đồng bộ lên hệ thống
+          </div>
+          {visiblePendingLessons.map((item) => (
+            <div
+              key={item.localId}
+              className="flex items-center justify-between gap-2 rounded-xl border border-blue-200 bg-white px-3 py-2"
+            >
+              <div className="flex items-center gap-2">
+                <span className="rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-800">
+                  Lưu tạm
+                </span>
+                <span
+                  className={`rounded-md px-2 py-0.5 text-[10px] font-extrabold ${
+                    item.hocKy === "HK1"
+                      ? "bg-blue-100 text-blue-700"
+                      : "bg-violet-100 text-violet-700"
+                  }`}
+                >
+                  {item.hocKy === "HK1" ? "Học kì 1" : "Học kì 2"}
+                </span>
+                <span className="text-xs font-bold text-slate-800">
+                  {item.tenBaiHoc}
+                </span>
+              </div>
+              {onRemovePendingLesson && (
+                <button
+                  type="button"
+                  onClick={() => onRemovePendingLesson(item.localId)}
+                  className="rounded-lg border border-red-200 bg-white p-1.5 text-red-600 hover:bg-red-50"
+                  title="Xóa khỏi danh sách tạm"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* Danh sách bài học */}
       {loading ? (

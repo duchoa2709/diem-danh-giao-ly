@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { getAdminSession } from "@/lib/auth";
+import { safeParseJson } from "@/lib/security";
 import { readSiteSettings } from "@/lib/site-settings";
+import { normalizeStudentCode } from "@/lib/student-code";
 import type { Student } from "@/types";
 
 export const maxDuration = 60;
@@ -18,12 +20,17 @@ export async function POST(request: Request) {
   }
 
   try {
-    const body = (await request.json()) as {
+    const body = await safeParseJson<{
       imageDataUrl?: string;
-      apiKey?: string;
-    };
+    }>(request);
+    if (!body) {
+      return NextResponse.json(
+        { error: "Dữ liệu JSON không hợp lệ." },
+        { status: 400 }
+      );
+    }
 
-    const imageDataUrl = (body.imageDataUrl || "").trim();
+    const imageDataUrl = String(body.imageDataUrl || "").trim();
     if (!imageDataUrl.startsWith("data:image/")) {
       return NextResponse.json(
         { error: "Vui lòng chọn một tệp hình ảnh hợp lệ." },
@@ -33,16 +40,15 @@ export async function POST(request: Request) {
 
     const savedSettings = await readSiteSettings();
     const apiKey = (
-      body.apiKey ||
-      savedSettings.geminiApiKey ||
       process.env.GEMINI_API_KEY ||
+      savedSettings.geminiApiKey ||
       ""
     ).trim();
     if (!apiKey) {
       return NextResponse.json(
         {
           error:
-            "Chưa có Gemini API Key. Vui lòng nhập trong mục 'Kết nối & API' ở phần Cài đặt trang web.",
+            "Chưa cấu hình biến môi trường GEMINI_API_KEY trên máy chủ (.env.local / Vercel Environment Variables).",
         },
         { status: 400 }
       );
@@ -189,7 +195,7 @@ Chỉ trả về JSON array thuần túy.`;
             ? "Nữ"
             : "";
         return {
-          maThe: String(item.maThe || "").trim(),
+          maThe: normalizeStudentCode(String(item.maThe || "")),
           tenThanh: String(item.tenThanh || "").trim(),
           hoTen: String(item.hoTen || "").trim(),
           ngaySinh: String(item.ngaySinh || "").trim(),

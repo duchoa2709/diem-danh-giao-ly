@@ -15,7 +15,10 @@ import {
 } from "lucide-react";
 import AnalyticsPanel from "./AnalyticsPanel";
 import AttendanceSchedulePanel from "./AttendanceSchedulePanel";
-import LessonsManagerPanel from "./LessonsManagerPanel";
+import LessonsManagerPanel, {
+  type PendingLessonItem,
+} from "./LessonsManagerPanel";
+import type { Semester } from "@/types";
 import StudentImageImportPanel from "./StudentImageImportPanel";
 import AdminUsersPanel from "./AdminUsersPanel";
 import SiteSettingsPanel from "./SiteSettingsPanel";
@@ -48,6 +51,10 @@ interface AdminSettingsHubProps {
   onAttendanceUpdated: () => void;
   onLessonsUpdated: () => void;
   onFeedback: (fb: { type: "success" | "warning" | "error"; text: string }) => void;
+  pendingLessons?: PendingLessonItem[];
+  onAddPendingLesson?: (tenBaiHoc: string, hocKy: Semester) => void;
+  onRemovePendingLesson?: (localId: string) => void;
+  lessonsSyncVersion?: number;
 }
 
 export default function AdminSettingsHub({
@@ -57,6 +64,10 @@ export default function AdminSettingsHub({
   onAttendanceUpdated,
   onLessonsUpdated,
   onFeedback,
+  pendingLessons = [],
+  onAddPendingLesson,
+  onRemovePendingLesson,
+  lessonsSyncVersion = 0,
 }: AdminSettingsHubProps) {
   // Mặc định chỉ mở sẵn "Thống kê truy cập web", và ghi nhớ trạng thái mở/đóng khi tải lại trang
   const [openSections, setOpenSections] = useState<Record<SectionKey, boolean>>({
@@ -240,6 +251,10 @@ export default function AdminSettingsHub({
             <LessonsManagerPanel
               onFeedback={onFeedback}
               onChanged={onLessonsUpdated}
+              pendingLessons={pendingLessons}
+              onAddPendingLesson={onAddPendingLesson}
+              onRemovePendingLesson={onRemovePendingLesson}
+              syncVersion={lessonsSyncVersion}
             />
           ),
         })}

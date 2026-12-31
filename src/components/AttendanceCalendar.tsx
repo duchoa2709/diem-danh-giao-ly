@@ -46,7 +46,9 @@ export default function AttendanceCalendar({
   const recordByDate = useMemo(() => {
     const map = new Map<string, CatechismAttendance>();
     for (const r of records) {
-      map.set(r.ngay, r);
+      if (!map.has(r.ngay)) {
+        map.set(r.ngay, r);
+      }
     }
     return map;
   }, [records]);

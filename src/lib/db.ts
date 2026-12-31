@@ -14,7 +14,9 @@ import type {
 
 export type StorageMode = "google-apps-script" | "google-sheets-api" | "local-demo";
 
-const LOCAL_DB_PATH = getDataFilePath("local-db.json");
+function getLocalDbPath(): string {
+  return getDataFilePath("local-db.json");
+}
 
 // BUG-17: Cache đọc ngắn (8 giây) cho Google Sheets để tránh gọi getAll liên tục ở mỗi request
 const DB_CACHE_TTL_MS = 8_000;
@@ -190,7 +192,7 @@ function buildSeedData(): DatabaseSnapshot {
 
 async function readLocalDb(): Promise<DatabaseSnapshot> {
   try {
-    const raw = await fs.readFile(LOCAL_DB_PATH, "utf8");
+    const raw = await fs.readFile(getLocalDbPath(), "utf8");
     return JSON.parse(raw) as DatabaseSnapshot;
   } catch {
     const seed = buildSeedData();
@@ -204,8 +206,9 @@ async function readLocalDb(): Promise<DatabaseSnapshot> {
 }
 
 async function writeLocalDb(db: DatabaseSnapshot): Promise<void> {
-  await fs.mkdir(path.dirname(LOCAL_DB_PATH), { recursive: true });
-  await fs.writeFile(LOCAL_DB_PATH, JSON.stringify(db, null, 2), "utf8");
+  const dbPath = getLocalDbPath();
+  await fs.mkdir(path.dirname(dbPath), { recursive: true });
+  await fs.writeFile(dbPath, JSON.stringify(db, null, 2), "utf8");
 }
 
 // ======================================================
@@ -387,7 +390,7 @@ export async function addCatechismAttendance(
     await sheets.spreadsheets.values.append({
       spreadsheetId: process.env.GOOGLE_SHEET_ID!,
       range: "DiemDanhGiaoLy!A:H",
-      valueInputOption: "USER_ENTERED",
+      valueInputOption: "RAW",
       requestBody: {
         values: [
           [
@@ -438,7 +441,7 @@ export async function addCatechismAttendanceBatch(
     await sheets.spreadsheets.values.append({
       spreadsheetId: process.env.GOOGLE_SHEET_ID!,
       range: "DiemDanhGiaoLy!A:H",
-      valueInputOption: "USER_ENTERED",
+      valueInputOption: "RAW",
       requestBody: {
         values: records.map((record) => [
           sanitizeSheetCell(record.id),
@@ -472,7 +475,7 @@ export async function addLessonScore(record: LessonScore): Promise<LessonScore> 
     await sheets.spreadsheets.values.append({
       spreadsheetId: process.env.GOOGLE_SHEET_ID!,
       range: "DiemBaiHoc!A:I",
-      valueInputOption: "USER_ENTERED",
+      valueInputOption: "RAW",
       requestBody: {
         values: [
           [
@@ -497,6 +500,179 @@ export async function addLessonScore(record: LessonScore): Promise<LessonScore> 
   return record;
 }
 
+export async function addLessonScoreBatch(
+  records: LessonScore[]
+): Promise<number> {
+  if (records.length === 0) return 0;
+  invalidateDatabaseCache();
+  const mode = getStorageMode();
+  if (mode === "google-apps-script") {
+    try {
+      await callAppsScript("addScoreBatch", { records });
+      return records.length;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "";
+      if (msg.includes("Action không hợp lệ")) {
+        for (const r of records) {
+          await callAppsScript("addScore", { record: r });
+        }
+        return records.length;
+      }
+      throw err;
+    }
+  }
+  if (mode === "google-sheets-api") {
+    const sheets = getSheetsClient();
+    await sheets.spreadsheets.values.append({
+      spreadsheetId: process.env.GOOGLE_SHEET_ID!,
+      range: "DiemBaiHoc!A:I",
+      valueInputOption: "RAW",
+      requestBody: {
+        values: records.map((record) => [
+          sanitizeSheetCell(record.id),
+          sanitizeSheetCell(record.ngay),
+          sanitizeSheetCell(record.maThe),
+          sanitizeSheetCell(record.hoTen),
+          sanitizeSheetCell(record.tenBaiHoc),
+          record.diem,
+          sanitizeSheetCell(record.ghiChu),
+          sanitizeSheetCell(record.nguoiNhap),
+          sanitizeSheetCell(record.hocKy || "HK1"),
+        ]),
+      },
+    });
+    return records.length;
+  }
+  const db = await readLocalDb();
+  db.lessonScores = [...records, ...db.lessonScores];
+  await writeLocalDb(db);
+  return records.length;
+}
+
+export async function updateLessonScore(
+  id: string,
+  updates: {
+    tenBaiHoc?: string;
+    hocKy?: LessonScore["hocKy"];
+    diem?: number;
+    ghiChu?: string;
+  }
+): Promise<LessonScore | null> {
+  const targetId = id.trim();
+  invalidateDatabaseCache();
+  const mode = getStorageMode();
+  if (mode === "google-apps-script") {
+    return await callAppsScript<LessonScore | null>("updateScore", {
+      id: targetId,
+      updates,
+    });
+  }
+  if (mode === "google-sheets-api") {
+    const db = await readGoogleSheetsApi();
+    const idx = db.lessonScores.findIndex((s) => s.id.trim() === targetId);
+    if (idx === -1) return null;
+    const prev = db.lessonScores[idx];
+    const next: LessonScore = {
+      ...prev,
+      tenBaiHoc:
+        updates.tenBaiHoc !== undefined ? updates.tenBaiHoc.trim() : prev.tenBaiHoc,
+      hocKy: updates.hocKy || prev.hocKy || "HK1",
+      diem: updates.diem !== undefined ? updates.diem : prev.diem,
+      ghiChu: updates.ghiChu !== undefined ? updates.ghiChu.trim() : prev.ghiChu,
+    };
+    db.lessonScores[idx] = next;
+    const sheets = getSheetsClient();
+    const spreadsheetId = process.env.GOOGLE_SHEET_ID!;
+    await sheets.spreadsheets.values.clear({
+      spreadsheetId,
+      range: "DiemBaiHoc!A2:I",
+    });
+    await sheets.spreadsheets.values.update({
+      spreadsheetId,
+      range: "DiemBaiHoc!A2:I",
+      valueInputOption: "RAW",
+      requestBody: {
+        values: db.lessonScores.map((r) => [
+          sanitizeSheetCell(r.id),
+          sanitizeSheetCell(r.ngay),
+          sanitizeSheetCell(r.maThe),
+          sanitizeSheetCell(r.hoTen),
+          sanitizeSheetCell(r.tenBaiHoc),
+          r.diem,
+          sanitizeSheetCell(r.ghiChu),
+          sanitizeSheetCell(r.nguoiNhap),
+          sanitizeSheetCell(r.hocKy || "HK1"),
+        ]),
+      },
+    });
+    return next;
+  }
+
+  const db = await readLocalDb();
+  const idx = db.lessonScores.findIndex((s) => s.id.trim() === targetId);
+  if (idx === -1) return null;
+  const prev = db.lessonScores[idx];
+  const next: LessonScore = {
+    ...prev,
+    tenBaiHoc:
+      updates.tenBaiHoc !== undefined ? updates.tenBaiHoc.trim() : prev.tenBaiHoc,
+    hocKy: updates.hocKy || prev.hocKy || "HK1",
+    diem: updates.diem !== undefined ? updates.diem : prev.diem,
+    ghiChu: updates.ghiChu !== undefined ? updates.ghiChu.trim() : prev.ghiChu,
+  };
+  db.lessonScores[idx] = next;
+  await writeLocalDb(db);
+  return next;
+}
+
+export async function deleteLessonScore(id: string): Promise<boolean> {
+  const targetId = id.trim();
+  invalidateDatabaseCache();
+  const mode = getStorageMode();
+  if (mode === "google-apps-script") {
+    return await callAppsScript<boolean>("deleteScore", { id: targetId });
+  }
+  if (mode === "google-sheets-api") {
+    const db = await readGoogleSheetsApi();
+    const filtered = db.lessonScores.filter((s) => s.id.trim() !== targetId);
+    if (filtered.length === db.lessonScores.length) return false;
+    const sheets = getSheetsClient();
+    const spreadsheetId = process.env.GOOGLE_SHEET_ID!;
+    await sheets.spreadsheets.values.clear({
+      spreadsheetId,
+      range: "DiemBaiHoc!A2:I",
+    });
+    if (filtered.length > 0) {
+      await sheets.spreadsheets.values.update({
+        spreadsheetId,
+        range: "DiemBaiHoc!A2:I",
+        valueInputOption: "RAW",
+        requestBody: {
+          values: filtered.map((r) => [
+            sanitizeSheetCell(r.id),
+            sanitizeSheetCell(r.ngay),
+            sanitizeSheetCell(r.maThe),
+            sanitizeSheetCell(r.hoTen),
+            sanitizeSheetCell(r.tenBaiHoc),
+            r.diem,
+            sanitizeSheetCell(r.ghiChu),
+            sanitizeSheetCell(r.nguoiNhap),
+            sanitizeSheetCell(r.hocKy || "HK1"),
+          ]),
+        },
+      });
+    }
+    return true;
+  }
+
+  const db = await readLocalDb();
+  const before = db.lessonScores.length;
+  db.lessonScores = db.lessonScores.filter((s) => s.id.trim() !== targetId);
+  if (db.lessonScores.length === before) return false;
+  await writeLocalDb(db);
+  return true;
+}
+
 export async function addAdminUser(user: AdminUser): Promise<AdminUser> {
   invalidateDatabaseCache();
   const mode = getStorageMode();
@@ -509,7 +685,7 @@ export async function addAdminUser(user: AdminUser): Promise<AdminUser> {
     await sheets.spreadsheets.values.append({
       spreadsheetId: process.env.GOOGLE_SHEET_ID!,
       range: "Admin!A:D",
-      valueInputOption: "USER_ENTERED",
+      valueInputOption: "RAW",
       requestBody: {
         values: [
           [
@@ -563,7 +739,7 @@ export async function updateAdminUser(
     await sheets.spreadsheets.values.update({
       spreadsheetId,
       range: "Admin!A2:D",
-      valueInputOption: "USER_ENTERED",
+      valueInputOption: "RAW",
       requestBody: {
         values: db.admins.map((a) => [
           sanitizeSheetCell(a.username),
@@ -614,7 +790,7 @@ export async function deleteAdminUser(username: string): Promise<boolean> {
       await sheets.spreadsheets.values.update({
         spreadsheetId,
         range: "Admin!A2:D",
-        valueInputOption: "USER_ENTERED",
+        valueInputOption: "RAW",
         requestBody: {
           values: filtered.map((a) => [
             sanitizeSheetCell(a.username),
@@ -683,7 +859,7 @@ export async function upsertStudents(students: Student[]): Promise<number> {
       await sheets.spreadsheets.values.update({
         spreadsheetId,
         range: "ThieuNhi!A2:G",
-        valueInputOption: "USER_ENTERED",
+        valueInputOption: "RAW",
         requestBody: {
           values: merged.map((s) => [
             sanitizeSheetCell(s.maThe),
@@ -748,6 +924,20 @@ export async function updateStudentRecord(
     );
     if (idx === -1) return null;
     db.students[idx] = cleaned;
+    const fullDisplay = `${cleaned.tenThanh ? `${cleaned.tenThanh} ` : ""}${cleaned.hoTen}`;
+    let attChanged = false;
+    db.catechismAttendance = db.catechismAttendance.map((a) => {
+      if (a.maThe.trim().toUpperCase() !== origUpper) return a;
+      attChanged = true;
+      return { ...a, maThe: cleaned.maThe, hoTen: fullDisplay, lop: cleaned.lop };
+    });
+    let scoreChanged = false;
+    db.lessonScores = db.lessonScores.map((sc) => {
+      if (sc.maThe.trim().toUpperCase() !== origUpper) return sc;
+      scoreChanged = true;
+      return { ...sc, maThe: cleaned.maThe, hoTen: fullDisplay };
+    });
+
     const sheets = getSheetsClient();
     const spreadsheetId = process.env.GOOGLE_SHEET_ID!;
     await sheets.spreadsheets.values.clear({
@@ -757,7 +947,7 @@ export async function updateStudentRecord(
     await sheets.spreadsheets.values.update({
       spreadsheetId,
       range: "ThieuNhi!A2:G",
-      valueInputOption: "USER_ENTERED",
+      valueInputOption: "RAW",
       requestBody: {
         values: db.students.map((s) => [
           sanitizeSheetCell(s.maThe),
@@ -770,6 +960,53 @@ export async function updateStudentRecord(
         ]),
       },
     });
+    if (attChanged) {
+      await sheets.spreadsheets.values.clear({
+        spreadsheetId,
+        range: "DiemDanhGiaoLy!A2:H",
+      });
+      await sheets.spreadsheets.values.update({
+        spreadsheetId,
+        range: "DiemDanhGiaoLy!A2:H",
+        valueInputOption: "RAW",
+        requestBody: {
+          values: db.catechismAttendance.map((r) => [
+            sanitizeSheetCell(r.id),
+            sanitizeSheetCell(r.ngay),
+            sanitizeSheetCell(r.gio),
+            sanitizeSheetCell(r.maThe),
+            sanitizeSheetCell(r.hoTen),
+            sanitizeSheetCell(r.lop),
+            sanitizeSheetCell(r.trangThai),
+            sanitizeSheetCell(r.nguoiDiemDanh),
+          ]),
+        },
+      });
+    }
+    if (scoreChanged) {
+      await sheets.spreadsheets.values.clear({
+        spreadsheetId,
+        range: "DiemBaiHoc!A2:I",
+      });
+      await sheets.spreadsheets.values.update({
+        spreadsheetId,
+        range: "DiemBaiHoc!A2:I",
+        valueInputOption: "RAW",
+        requestBody: {
+          values: db.lessonScores.map((r) => [
+            sanitizeSheetCell(r.id),
+            sanitizeSheetCell(r.ngay),
+            sanitizeSheetCell(r.maThe),
+            sanitizeSheetCell(r.hoTen),
+            sanitizeSheetCell(r.tenBaiHoc),
+            r.diem,
+            sanitizeSheetCell(r.ghiChu),
+            sanitizeSheetCell(r.nguoiNhap),
+            sanitizeSheetCell(r.hocKy || "HK1"),
+          ]),
+        },
+      });
+    }
     return cleaned;
   }
 
@@ -779,6 +1016,17 @@ export async function updateStudentRecord(
   );
   if (idx === -1) return null;
   db.students[idx] = cleaned;
+  const fullDisplay = `${cleaned.tenThanh ? `${cleaned.tenThanh} ` : ""}${cleaned.hoTen}`;
+  db.catechismAttendance = db.catechismAttendance.map((a) =>
+    a.maThe.trim().toUpperCase() === origUpper
+      ? { ...a, maThe: cleaned.maThe, hoTen: fullDisplay, lop: cleaned.lop }
+      : a
+  );
+  db.lessonScores = db.lessonScores.map((sc) =>
+    sc.maThe.trim().toUpperCase() === origUpper
+      ? { ...sc, maThe: cleaned.maThe, hoTen: fullDisplay }
+      : sc
+  );
   await writeLocalDb(db);
   return cleaned;
 }
@@ -806,7 +1054,7 @@ export async function deleteStudentRecord(maThe: string): Promise<boolean> {
       await sheets.spreadsheets.values.update({
         spreadsheetId,
         range: "ThieuNhi!A2:G",
-        valueInputOption: "USER_ENTERED",
+        valueInputOption: "RAW",
         requestBody: {
           values: filtered.map((s) => [
             sanitizeSheetCell(s.maThe),

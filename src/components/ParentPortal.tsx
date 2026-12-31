@@ -515,7 +515,7 @@ export default function ParentPortal({ siteSettings }: ParentPortalProps) {
                                   </span>
                                 </div>
                                 <div className="mt-0.5 text-xs text-slate-500">
-                                  Ngày {score.ngay}
+                                  Ngày {formatBirthDate(score.ngay)}
                                   {score.ghiChu ? ` • ${score.ghiChu}` : ""}
                                 </div>
                               </div>

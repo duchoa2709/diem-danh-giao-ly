@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import {
+  ArrowUpDown,
   Award,
   BookOpen,
   ChevronDown,
@@ -99,6 +100,9 @@ export default function StudentDirectoryPanel({
 
   const [selectedClass, setSelectedClass] = useState<string>("ALL");
   const [searchQuery, setSearchQuery] = useState<string>("");
+  const [sortBy, setSortBy] = useState<
+    "default" | "name_asc" | "name_desc" | "code_asc" | "code_desc" | "class_asc"
+  >("default");
 
   // Popup xem thông tin chi tiết 1 thiếu nhi
   const [selectedStudent, setSelectedStudent] = useState<Student | null>(null);
@@ -150,7 +154,8 @@ export default function StudentDirectoryPanel({
 
   useEffect(() => {
     if (!notice) return;
-    const t = window.setTimeout(() => setNotice(null), 3000);
+    const ms = notice.type === "success" ? 3000 : 4500;
+    const t = window.setTimeout(() => setNotice(null), ms);
     return () => window.clearTimeout(t);
   }, [notice]);
 
@@ -163,21 +168,39 @@ export default function StudentDirectoryPanel({
   }, [students]);
 
   const filteredStudents = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return students.filter((s) => {
+    const normalizeVi = (str: string) =>
+      (str || "")
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/đ/g, "d")
+        .replace(/Đ/g, "D")
+        .toLowerCase();
+    const q = normalizeVi(searchQuery.trim());
+    const list = students.filter((s) => {
       if (selectedClass !== "ALL" && s.lop.trim() !== selectedClass) {
         return false;
       }
       if (!q) return true;
-      return (
-        s.maThe.toLowerCase().includes(q) ||
-        s.hoTen.toLowerCase().includes(q) ||
-        s.tenThanh.toLowerCase().includes(q) ||
-        s.lop.toLowerCase().includes(q) ||
-        (s.sdtPhuHuynh || "").toLowerCase().includes(q)
-      );
+      return normalizeVi(
+        `${s.maThe} ${s.tenThanh} ${s.hoTen} ${s.lop} ${s.sdtPhuHuynh || ""}`
+      ).includes(q);
     });
-  }, [students, selectedClass, searchQuery]);
+
+    if (sortBy === "default") return list;
+    return [...list].sort((a, b) => {
+      if (sortBy === "name_asc") return a.hoTen.localeCompare(b.hoTen, "vi");
+      if (sortBy === "name_desc") return b.hoTen.localeCompare(a.hoTen, "vi");
+      if (sortBy === "code_asc")
+        return a.maThe.localeCompare(b.maThe, "vi", { numeric: true });
+      if (sortBy === "code_desc")
+        return b.maThe.localeCompare(a.maThe, "vi", { numeric: true });
+      if (sortBy === "class_asc") {
+        const cmp = (a.lop || "").localeCompare(b.lop || "", "vi");
+        return cmp !== 0 ? cmp : a.hoTen.localeCompare(b.hoTen, "vi");
+      }
+      return 0;
+    });
+  }, [students, selectedClass, searchQuery, sortBy]);
 
   const maleCount = filteredStudents.filter((s) => s.gioiTinh === "Nam").length;
   const femaleCount = filteredStudents.filter(
@@ -414,7 +437,7 @@ export default function StudentDirectoryPanel({
             />
           </div>
 
-          <div className="relative sm:w-56">
+          <div className="relative sm:w-48">
             <Filter className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
             <select
               value={selectedClass}
@@ -427,6 +450,22 @@ export default function StudentDirectoryPanel({
                   {cls} ({students.filter((s) => s.lop.trim() === cls).length})
                 </option>
               ))}
+            </select>
+          </div>
+
+          <div className="relative sm:w-44">
+            <ArrowUpDown className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+              className="w-full rounded-xl border border-slate-300 bg-white py-2 pl-8 pr-3 text-xs font-semibold text-slate-700 focus:border-sky-500 focus:outline-none"
+            >
+              <option value="default">Sắp xếp: Mặc định</option>
+              <option value="name_asc">Tên A → Z</option>
+              <option value="name_desc">Tên Z → A</option>
+              <option value="code_asc">Mã HV tăng dần</option>
+              <option value="code_desc">Mã HV giảm dần</option>
+              <option value="class_asc">Theo Lớp (A → Z)</option>
             </select>
           </div>
         </div>
@@ -866,7 +905,8 @@ export default function StudentDirectoryPanel({
                 </div>
                 <div>
                   <div className="text-xs font-bold uppercase text-blue-600">
-                    Mã {selectedStudent.maThe} • {selectedStudent.lop}
+                    Mã {selectedStudent.maThe}
+                    {selectedStudent.lop ? ` • ${selectedStudent.lop}` : ""}
                   </div>
                   <h3 className="text-base font-extrabold text-slate-900">
                     {selectedStudent.tenThanh ? `${selectedStudent.tenThanh} ` : ""}

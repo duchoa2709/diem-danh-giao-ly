@@ -7,7 +7,10 @@ import {
   upsertStudents,
 } from "@/lib/db";
 import { safeParseJson } from "@/lib/security";
+import { normalizeStudentCode } from "@/lib/student-code";
 import type { Student } from "@/types";
+
+const STUDENT_CODE_REGEX = /^[a-zA-Z0-9._-]{2,32}$/;
 
 export async function GET() {
   const session = await getAdminSession();
@@ -47,11 +50,20 @@ export async function POST(request: Request) {
     // Thêm 1 thiếu nhi mới (kiểm tra trùng mã)
     if (body.student) {
       const s = body.student;
-      const maThe = String(s.maThe || "").trim();
+      const maThe = normalizeStudentCode(String(s.maThe || ""));
       const hoTen = String(s.hoTen || "").trim();
       if (!maThe || !hoTen) {
         return NextResponse.json(
           { error: "Vui lòng nhập đầy đủ Mã học viên và Họ tên." },
+          { status: 400 }
+        );
+      }
+      if (!STUDENT_CODE_REGEX.test(maThe)) {
+        return NextResponse.json(
+          {
+            error:
+              "Mã học viên từ 2–32 ký tự, chỉ gồm chữ không dấu, số, dấu chấm, gạch dưới hoặc gạch ngang.",
+          },
           { status: 400 }
         );
       }
@@ -67,10 +79,10 @@ export async function POST(request: Request) {
         );
       }
 
-      await upsertStudents([s]);
+      await upsertStudents([{ ...s, maThe }]);
       return NextResponse.json({
         ok: true,
-        message: `Đã thêm thiếu nhi ${s.tenThanh ? `${s.tenThanh} ` : ""}${hoTen} (${maThe}).`,
+        message: `Đã thêm thiếu nhi ${s.tenThanh ? `${s.tenThanh.trim()} ` : ""}${hoTen} (${maThe}).`,
       });
     }
 
@@ -95,32 +107,47 @@ export async function POST(request: Request) {
       db.students.map((st) => st.maThe.trim().toUpperCase())
     );
 
-    // Kiểm tra trùng trong danh sách gửi lên và trùng với hệ thống
     const seenInBatch = new Set<string>();
     const dedupedList: Student[] = [];
     const batchDuplicateCodes: string[] = [];
     const dbDuplicateCodes: string[] = [];
+    const invalidCodes: string[] = [];
 
     for (const st of list) {
-      const code = String(st.maThe || "").trim().toUpperCase();
-      if (!code || !String(st.hoTen || "").trim()) continue;
-      if (seenInBatch.has(code)) {
-        if (!batchDuplicateCodes.includes(st.maThe.trim())) {
-          batchDuplicateCodes.push(st.maThe.trim());
+      const cleanMaThe = normalizeStudentCode(String(st.maThe || ""));
+      const hoTen = String(st.hoTen || "").trim();
+      if (!cleanMaThe || !hoTen) continue;
+      if (!STUDENT_CODE_REGEX.test(cleanMaThe)) {
+        invalidCodes.push(cleanMaThe);
+        continue;
+      }
+      const codeUpper = cleanMaThe.toUpperCase();
+      if (seenInBatch.has(codeUpper)) {
+        if (!batchDuplicateCodes.includes(cleanMaThe)) {
+          batchDuplicateCodes.push(cleanMaThe);
         }
         continue;
       }
-      seenInBatch.add(code);
+      seenInBatch.add(codeUpper);
 
-      if (existingCodes.has(code)) {
-        if (!dbDuplicateCodes.includes(st.maThe.trim())) {
-          dbDuplicateCodes.push(st.maThe.trim());
+      if (existingCodes.has(codeUpper)) {
+        if (!dbDuplicateCodes.includes(cleanMaThe)) {
+          dbDuplicateCodes.push(cleanMaThe);
         }
         if (body.skipDuplicates) {
           continue;
         }
       }
-      dedupedList.push(st);
+      dedupedList.push({ ...st, maThe: cleanMaThe, hoTen });
+    }
+
+    if (dedupedList.length === 0 && invalidCodes.length > 0) {
+      return NextResponse.json(
+        {
+          error: `Mã học viên không hợp lệ (${invalidCodes.slice(0, 3).join(", ")}). Chỉ dùng chữ không dấu, số, dấu chấm, gạch ngang hoặc gạch dưới (2–32 ký tự).`,
+        },
+        { status: 400 }
+      );
     }
 
     if (dedupedList.length === 0) {
@@ -149,6 +176,9 @@ export async function POST(request: Request) {
     if (skippedCount > 0) parts.push(`bỏ qua ${skippedCount} em đã có`);
     if (batchDuplicateCodes.length > 0) {
       parts.push(`gộp ${batchDuplicateCodes.length} mã lặp trong ảnh`);
+    }
+    if (invalidCodes.length > 0) {
+      parts.push(`bỏ ${invalidCodes.length} mã sai định dạng`);
     }
 
     return NextResponse.json({
@@ -186,15 +216,25 @@ export async function PUT(request: Request) {
       );
     }
 
-    const originalMaThe = String(
-      body.originalMaThe || body.student.maThe || ""
-    ).trim();
-    const newMaThe = String(body.student.maThe || "").trim();
+    const originalMaThe = normalizeStudentCode(
+      String(body.originalMaThe || body.student.maThe || "")
+    );
+    const newMaThe = normalizeStudentCode(String(body.student.maThe || ""));
     const hoTen = String(body.student.hoTen || "").trim();
 
     if (!originalMaThe || !newMaThe || !hoTen) {
       return NextResponse.json(
         { error: "Vui lòng nhập đầy đủ Mã học viên và Họ tên." },
+        { status: 400 }
+      );
+    }
+
+    if (!STUDENT_CODE_REGEX.test(newMaThe)) {
+      return NextResponse.json(
+        {
+          error:
+            "Mã học viên từ 2–32 ký tự, chỉ gồm chữ không dấu, số, dấu chấm, gạch dưới hoặc gạch ngang.",
+        },
         { status: 400 }
       );
     }
@@ -212,7 +252,10 @@ export async function PUT(request: Request) {
       }
     }
 
-    const updated = await updateStudentRecord(originalMaThe, body.student);
+    const updated = await updateStudentRecord(originalMaThe, {
+      ...body.student,
+      maThe: newMaThe,
+    });
     if (!updated) {
       return NextResponse.json(
         { error: "Không tìm thấy thiếu nhi cần sửa." },
@@ -241,7 +284,7 @@ export async function DELETE(request: Request) {
 
   try {
     const { searchParams } = new URL(request.url);
-    const maThe = (searchParams.get("maThe") || "").trim();
+    const maThe = normalizeStudentCode(searchParams.get("maThe") || "");
     if (!maThe) {
       return NextResponse.json(
         { error: "Thiếu mã học viên cần xóa." },

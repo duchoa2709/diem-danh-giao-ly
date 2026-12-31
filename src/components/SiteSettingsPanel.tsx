@@ -61,6 +61,30 @@ export default function SiteSettingsPanel({
       }
     };
     reader.readAsDataURL(file);
+    e.target.value = "";
+  };
+
+  const handleLogoTextChange = (raw: string) => {
+    const trimmed = raw.trim();
+    if (/^<svg[\s>]/i.test(trimmed) && /<\/svg>$/i.test(trimmed)) {
+      const cleaned = trimmed
+        .replace(/<script[\s\S]*?<\/script>/gi, "")
+        .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, "")
+        .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+        .replace(/javascript:/gi, "");
+      try {
+        const bytes = new TextEncoder().encode(cleaned);
+        let binary = "";
+        bytes.forEach((b) => {
+          binary += String.fromCharCode(b);
+        });
+        setLogoUrl(`data:image/svg+xml;base64,${window.btoa(binary)}`);
+        return;
+      } catch {
+        // fallback send raw to server normalizer
+      }
+    }
+    setLogoUrl(raw);
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -235,13 +259,19 @@ export default function SiteSettingsPanel({
             )}
           </div>
 
-          <input
-            type="text"
-            value={logoUrl.startsWith("data:image/") ? "(Đang dùng ảnh đã tải lên từ máy)" : logoUrl}
-            onChange={(e) => setLogoUrl(e.target.value)}
-            placeholder="Hoặc dán URL ảnh logo: https://.../logo.svg"
-            className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700 focus:border-blue-500 focus:bg-white focus:outline-none"
-          />
+          {logoUrl.startsWith("data:image/") ? (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs font-semibold text-emerald-800">
+              Đang sử dụng ảnh / SVG đã tải lên. Bấm &quot;Xóa logo&quot; ở trên nếu muốn nhập URL hoặc dán mã SVG mới.
+            </div>
+          ) : (
+            <input
+              type="text"
+              value={logoUrl}
+              onChange={(e) => handleLogoTextChange(e.target.value)}
+              placeholder="Hoặc dán URL ảnh (https://.../logo.svg) hay dán trực tiếp mã <svg>...</svg>"
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700 focus:border-blue-500 focus:bg-white focus:outline-none"
+            />
+          )}
         </div>
 
         {/* Cài đặt Lớp phủ chào mừng & Animation */}

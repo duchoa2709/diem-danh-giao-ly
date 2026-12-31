@@ -247,10 +247,11 @@ export async function POST(request: Request) {
     );
 
     if (alreadyChecked) {
+      const displayName = `${student.tenThanh ? `${student.tenThanh} ` : ""}${student.hoTen}`;
       return NextResponse.json(
         {
           alreadyExists: true,
-          message: `${student.tenThanh} ${student.hoTen} đã được điểm danh hôm nay lúc ${alreadyChecked.gio}.`,
+          message: `${displayName} đã được điểm danh hôm nay lúc ${alreadyChecked.gio}.`,
           record: alreadyChecked,
         },
         { status: 200 }

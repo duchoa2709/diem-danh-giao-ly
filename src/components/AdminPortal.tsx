@@ -1263,11 +1263,15 @@ export default function AdminPortal() {
       if (scoreSortBy === "score_asc") {
         return Number(a.diem) - Number(b.diem);
       }
-      if (scoreSortBy === "name_asc") {
-        return a.hoTen.localeCompare(b.hoTen, "vi");
-      }
-      if (scoreSortBy === "name_desc") {
-        return b.hoTen.localeCompare(a.hoTen, "vi");
+      if (scoreSortBy === "name_asc" || scoreSortBy === "name_desc") {
+        const partsA = (a.hoTen || "").trim().split(/\s+/).filter(Boolean);
+        const partsB = (b.hoTen || "").trim().split(/\s+/).filter(Boolean);
+        const givenA = partsA.length > 0 ? partsA[partsA.length - 1] : "";
+        const givenB = partsB.length > 0 ? partsB[partsB.length - 1] : "";
+        const cmp =
+          givenA.localeCompare(givenB, "vi") ||
+          a.hoTen.localeCompare(b.hoTen, "vi");
+        return scoreSortBy === "name_asc" ? cmp : -cmp;
       }
       return `${b.ngay} ${b.id}`.localeCompare(`${a.ngay} ${a.id}`);
     });

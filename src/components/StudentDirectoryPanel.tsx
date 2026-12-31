@@ -49,6 +49,16 @@ function formatBirthDate(val?: string): string {
   return s;
 }
 
+function compareVietnameseName(fullNameA: string, fullNameB: string): number {
+  const partsA = (fullNameA || "").trim().split(/\s+/).filter(Boolean);
+  const partsB = (fullNameB || "").trim().split(/\s+/).filter(Boolean);
+  const givenA = partsA.length > 0 ? partsA[partsA.length - 1] : "";
+  const givenB = partsB.length > 0 ? partsB[partsB.length - 1] : "";
+  const cmpGiven = givenA.localeCompare(givenB, "vi");
+  if (cmpGiven !== 0) return cmpGiven;
+  return (fullNameA || "").trim().localeCompare((fullNameB || "").trim(), "vi");
+}
+
 function toDateInputValue(val?: string): string {
   if (!val) return "";
   const s = val.trim();
@@ -188,15 +198,15 @@ export default function StudentDirectoryPanel({
 
     if (sortBy === "default") return list;
     return [...list].sort((a, b) => {
-      if (sortBy === "name_asc") return a.hoTen.localeCompare(b.hoTen, "vi");
-      if (sortBy === "name_desc") return b.hoTen.localeCompare(a.hoTen, "vi");
+      if (sortBy === "name_asc") return compareVietnameseName(a.hoTen, b.hoTen);
+      if (sortBy === "name_desc") return compareVietnameseName(b.hoTen, a.hoTen);
       if (sortBy === "code_asc")
         return a.maThe.localeCompare(b.maThe, "vi", { numeric: true });
       if (sortBy === "code_desc")
         return b.maThe.localeCompare(a.maThe, "vi", { numeric: true });
       if (sortBy === "class_asc") {
         const cmp = (a.lop || "").localeCompare(b.lop || "", "vi");
-        return cmp !== 0 ? cmp : a.hoTen.localeCompare(b.hoTen, "vi");
+        return cmp !== 0 ? cmp : compareVietnameseName(a.hoTen, b.hoTen);
       }
       return 0;
     });

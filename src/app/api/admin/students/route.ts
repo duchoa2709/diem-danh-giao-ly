@@ -35,6 +35,7 @@ export async function POST(request: Request) {
     const body = await safeParseJson<{
       student?: Student;
       students?: Student[];
+      skipDuplicates?: boolean;
     }>(request);
     if (!body) {
       return NextResponse.json(
@@ -89,11 +90,75 @@ export async function POST(request: Request) {
       );
     }
 
-    const count = await upsertStudents(list);
+    const db = await getDatabase(true);
+    const existingCodes = new Set(
+      db.students.map((st) => st.maThe.trim().toUpperCase())
+    );
+
+    // Kiểm tra trùng trong danh sách gửi lên và trùng với hệ thống
+    const seenInBatch = new Set<string>();
+    const dedupedList: Student[] = [];
+    const batchDuplicateCodes: string[] = [];
+    const dbDuplicateCodes: string[] = [];
+
+    for (const st of list) {
+      const code = String(st.maThe || "").trim().toUpperCase();
+      if (!code || !String(st.hoTen || "").trim()) continue;
+      if (seenInBatch.has(code)) {
+        if (!batchDuplicateCodes.includes(st.maThe.trim())) {
+          batchDuplicateCodes.push(st.maThe.trim());
+        }
+        continue;
+      }
+      seenInBatch.add(code);
+
+      if (existingCodes.has(code)) {
+        if (!dbDuplicateCodes.includes(st.maThe.trim())) {
+          dbDuplicateCodes.push(st.maThe.trim());
+        }
+        if (body.skipDuplicates) {
+          continue;
+        }
+      }
+      dedupedList.push(st);
+    }
+
+    if (dedupedList.length === 0) {
+      return NextResponse.json({
+        ok: true,
+        count: 0,
+        addedCount: 0,
+        updatedCount: 0,
+        skippedCount: dbDuplicateCodes.length,
+        duplicateCodes: dbDuplicateCodes,
+        message:
+          dbDuplicateCodes.length > 0
+            ? `Tất cả ${dbDuplicateCodes.length} học viên đều đã có trong hệ thống nên đã được bỏ qua.`
+            : "Không có học viên hợp lệ để lưu.",
+      });
+    }
+
+    const count = await upsertStudents(dedupedList);
+    const updatedCount = body.skipDuplicates ? 0 : dbDuplicateCodes.length;
+    const addedCount = Math.max(0, dedupedList.length - updatedCount);
+    const skippedCount = body.skipDuplicates ? dbDuplicateCodes.length : 0;
+
+    const parts: string[] = [];
+    if (addedCount > 0) parts.push(`thêm mới ${addedCount} em`);
+    if (updatedCount > 0) parts.push(`cập nhật ${updatedCount} em trùng mã`);
+    if (skippedCount > 0) parts.push(`bỏ qua ${skippedCount} em đã có`);
+    if (batchDuplicateCodes.length > 0) {
+      parts.push(`gộp ${batchDuplicateCodes.length} mã lặp trong ảnh`);
+    }
+
     return NextResponse.json({
       ok: true,
       count,
-      message: `Đã lưu ${count} học viên vào hệ thống / Google Trang tính.`,
+      addedCount,
+      updatedCount,
+      skippedCount,
+      duplicateCodes: dbDuplicateCodes,
+      message: `Đã xử lý thành công: ${parts.join(", ")}.`,
     });
   } catch (err) {
     return NextResponse.json(

@@ -18,7 +18,10 @@ interface WelcomeOverlayProps {
   onFinish?: () => void;
 }
 
-const SESSION_SHOWN_KEY = "gl_welcome_overlay_shown";
+// Lưu trong bộ nhớ của lần tải trang hiện tại:
+// - F5 / Ctrl+F5 / Shift+F5 sẽ reset biến này -> luôn hiện lại màn hình chào mừng
+// - Chuyển trang qua lại trong app (không reload) sẽ không hiện lặp lại gây phiền
+let hasShownInThisPageLoad = false;
 
 export default function WelcomeOverlay({
   siteName,
@@ -29,10 +32,15 @@ export default function WelcomeOverlay({
   previewMode = false,
   onFinish,
 }: WelcomeOverlayProps) {
-  const [mounted, setMounted] = useState(previewMode);
+  const [mounted, setMounted] = useState(
+    () => previewMode || !hasShownInThisPageLoad
+  );
   const [fadingOut, setFadingOut] = useState(false);
 
   const dismiss = () => {
+    if (!previewMode) {
+      hasShownInThisPageLoad = true;
+    }
     setFadingOut(true);
     window.setTimeout(() => {
       setMounted(false);
@@ -41,14 +49,7 @@ export default function WelcomeOverlay({
   };
 
   useEffect(() => {
-    if (!previewMode) {
-      if (typeof window === "undefined") return;
-      if (window.sessionStorage.getItem(SESSION_SHOWN_KEY)) {
-        return;
-      }
-      window.sessionStorage.setItem(SESSION_SHOWN_KEY, "1");
-      setMounted(true);
-    }
+    if (!mounted) return;
 
     const timer = window.setTimeout(() => {
       dismiss();
@@ -56,7 +57,7 @@ export default function WelcomeOverlay({
 
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [previewMode]);
+  }, [mounted, previewMode]);
 
   if (!mounted) return null;
 
@@ -133,6 +134,11 @@ export default function WelcomeOverlay({
           Chạm vào màn hình để tiếp tục
         </span>
       </div>
+
+      <p className="pointer-events-none absolute bottom-6 left-0 right-0 z-10 px-4 text-center text-[11px] font-medium text-blue-100/75 sm:text-xs">
+        Được phát triển bởi{" "}
+        <span className="font-semibold text-white">PX Phan Đức Hòa</span>
+      </p>
     </div>
   );
 }

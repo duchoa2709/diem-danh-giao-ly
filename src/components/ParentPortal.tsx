@@ -576,7 +576,7 @@ export default function ParentPortal({ siteSettings }: ParentPortalProps) {
         {/* Chân trang */}
         <footer className="pt-4 text-center text-xs text-slate-400">
           Được phát triển bởi{" "}
-          <span className="font-semibold text-slate-600">Đức Hòa</span>
+          <span className="font-semibold text-slate-600">PX Phan Đức Hòa</span>
         </footer>
       </main>
 
